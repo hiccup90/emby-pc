@@ -536,7 +536,6 @@ function EpisodeSection({
   episodes,
   seriesName,
   focusEpisodeId,
-  focusLayoutKey,
   nextEpisodeId,
   pendingId,
   playbackPending,
@@ -546,7 +545,6 @@ function EpisodeSection({
   episodes: EmbyLibraryItem[];
   seriesName: string;
   focusEpisodeId: string | null;
-  focusLayoutKey: string;
   nextEpisodeId: string | null;
   pendingId: string | null;
   playbackPending: boolean;
@@ -558,8 +556,6 @@ function EpisodeSection({
   const [watchedOverrides, setWatchedOverrides] = useState<Record<string, boolean>>({});
   const [pendingWatched, setPendingWatched] = useState<string | null>(null);
   const [watchedError, setWatchedError] = useState<string | null>(null);
-  const focusedRowRef = useRef<HTMLLIElement | null>(null);
-  const scrolledFocusRef = useRef<string | null>(null);
 
   // Keep an optimistic mark only until the refreshed episode list agrees.
   useEffect(() => {
@@ -625,19 +621,6 @@ function EpisodeSection({
     : focusSeasonKey ?? nextGroupKey ?? defaultSeason(groups);
   const active = groups.find((group) => group.key === activeKey) ?? groups[0];
 
-  // Returning from the player puts the episode list at the bottom of the page;
-  // bring the row that was just watched back into view instead of leaving the
-  // user at the hero. Only the first focus per episode id scrolls, so a watched
-  // toggle refresh cannot yank the list around.
-  useEffect(() => {
-    const scrollKey = focusEpisodeId ? `${focusEpisodeId}:${focusLayoutKey}` : null;
-    if (!scrollKey || scrolledFocusRef.current === scrollKey) return;
-    const row = focusedRowRef.current;
-    if (!row) return;
-    scrolledFocusRef.current = scrollKey;
-    row.scrollIntoView({ block: "center" });
-  }, [activeKey, episodes, focusEpisodeId, focusLayoutKey]);
-
   if (!active) return null;
 
   return (
@@ -673,7 +656,6 @@ function EpisodeSection({
           return (
             <li
               key={episode.id}
-              ref={focused ? focusedRowRef : undefined}
               className={[
                 "episode-list__item",
                 focused ? "episode-list__item--focused" : "",
@@ -710,7 +692,7 @@ function EpisodeSection({
                 aria-label={`${played ? "标记为未看完" : "标记为已看完"}：${seriesName} ${label} ${episode.name}`}
                 aria-pressed={played}
                 title={played ? "已看完，点击标记为未看完" : "未看完，点击标记为已看完"}
-                disabled={pendingWatched !== null}
+                disabled={watchPending}
                 onClick={() => void toggleEpisodeWatched(episode, played)}
               >
                 {watchPending ? (
@@ -1114,7 +1096,6 @@ export default function DetailScreen({
                 episodes={episodes.items}
                 seriesName={item.name}
                 focusEpisodeId={focusEpisodeId ?? null}
-                focusLayoutKey={String(similar.items.length)}
                 nextEpisodeId={nextEpisode && nextEpisode.mode !== "restart" ? nextEpisode.episode.id : null}
                 pendingId={pendingEpisodeId}
                 playbackPending={playback.pending}
