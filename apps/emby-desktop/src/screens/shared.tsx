@@ -10,6 +10,9 @@ export type IconName =
   | "tv"
   | "camera"
   | "music"
+  | "clapperboard"
+  | "headphones"
+  | "layers"
   | "folder"
   | "chevron-left"
   | "chevron-right"
@@ -24,7 +27,8 @@ export type IconName =
   | "logout"
   | "home"
   | "search"
-  | "settings";
+  | "settings"
+  | "gear";
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const shared = {
@@ -50,6 +54,13 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
       <>
         <circle cx="12" cy="12" r="3" />
         <path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6" />
+      </>
+    ),
+    // A real cog: the old "circle + long rays" glyph read as a sun at 22px.
+    gear: (
+      <>
+        <circle cx="12" cy="12" r="3.2" />
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15 1.65 1.65 0 0 0 3.17 14H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68 1.65 1.65 0 0 0 10 3.17V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
       </>
     ),
     "arrow-left": (
@@ -96,6 +107,29 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
         <path d="M9 17.5V6l11-2v11.5" />
         <circle cx="6.5" cy="17.5" r="2.5" />
         <circle cx="17.5" cy="15.5" r="2.5" />
+      </>
+    ),
+    // Documentaries: Emby reports them as collectionType "movies", so the
+    // rail tells them apart by the slanted clapper top.
+    clapperboard: (
+      <>
+        <rect x="3.2" y="5.6" width="17.6" height="13.6" rx="2" />
+        <path d="M3.2 10h17.6" />
+        <path d="m6.6 5.6 1.7 4.4M11.2 5.6l1.7 4.4M15.8 5.6l1.7 4.4" />
+      </>
+    ),
+    headphones: (
+      <>
+        <path d="M4 14v-2a8 8 0 0 1 16 0v2" />
+        <rect x="2.8" y="13.5" width="4.4" height="6.5" rx="1.6" />
+        <rect x="16.8" y="13.5" width="4.4" height="6.5" rx="1.6" />
+      </>
+    ),
+    layers: (
+      <>
+        <path d="m12 3.5 9 5-9 5-9-5z" />
+        <path d="m3 12.5 9 5 9-5" />
+        <path d="m3 16.5 9 5 9-5" />
       </>
     ),
     folder: <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />,

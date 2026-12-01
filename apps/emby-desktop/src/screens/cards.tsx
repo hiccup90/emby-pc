@@ -164,17 +164,19 @@ export function ContinueCard({
         actions.selection.toggle(item);
       }}
     >
+      {/* The card body resumes playback (Plex's continue card does the same);
+          "详情" is the secondary action that appears on hover/focus. */}
       <button
         type="button"
         className="continue-card__open"
-        onClick={() => onDetails(item)}
+        onClick={() => onPlay(item)}
         onKeyDown={(event) => {
           if (!actions || !isContextMenuKey(event)) return;
           event.preventDefault();
           const rect = event.currentTarget.getBoundingClientRect();
           actions.openMenu(item, rect.left + rect.width / 2, rect.top + 8);
         }}
-        aria-label={selecting ? `选择《${title}》` : `查看《${title}》详情`}
+        aria-label={selecting ? `选择《${title}》` : label}
         aria-pressed={selecting ? selected : undefined}
       >
         <span className="continue-card__frame">
@@ -192,15 +194,21 @@ export function ContinueCard({
           {remaining && <span className="continue-card__remaining">{remaining}</span>}
         </span>
       </button>
-      <button
-        type="button"
-        className="continue-card__play"
-        onClick={() => onPlay(item)}
-        aria-label={label}
-        title="继续播放"
-      >
+      {/* Decorative: the whole card already plays, so this must not be a
+          second control with the same action. */}
+      <span className="continue-card__play" aria-hidden="true">
         <Icon name="play" size={20} />
-      </button>
+      </span>
+      {!selecting && (
+        <button
+          type="button"
+          className="continue-card__details"
+          onClick={() => onDetails(item)}
+          aria-label={`查看《${title}》详情`}
+        >
+          详情
+        </button>
+      )}
     </div>
   );
 }

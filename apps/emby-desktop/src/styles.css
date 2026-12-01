@@ -406,30 +406,60 @@ button:disabled {
 
 /* ---- sidebar ---------------------------------------------------------------- */
 
-/* Plex Web: an inset translucent panel over the page colour field. */
+/* Plex Web: an inset translucent panel over the page colour field. Three
+   fixed rows — app entries, libraries, Settings — so a short window scrolls
+   only the library list and can never push Settings out of reach. */
 .sidebar {
   position: relative;
-  z-index: 1;
-  display: flex;
+  /* Above the page scroller, so the hover flyout is not painted under the
+     hero artwork (both used to sit at z-index 1). */
+  z-index: 3;
+  display: grid;
   width: var(--sidebar-width);
   flex: 0 0 var(--sidebar-width);
-  flex-direction: column;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   /* Attach to the title bar so the rail and the page header share one seam.
      The extra top padding keeps the first icon where the old 8px inset put it. */
   margin: 0 0 8px 8px;
   padding: 14px 0 6px;
-  overflow-y: auto;
+  overflow: hidden;
   border-radius: 0 0 4px 4px;
   background: linear-gradient(180deg, var(--bg) 0, var(--sidebar) 26px);
-  /* No rail at rest: it would eat 8px of a 64px column. It appears once the
-     pointer is on the rail (short windows scroll it). */
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
 }
 
-.sidebar:hover,
-.sidebar:focus-within {
+.sidebar__middle {
+  min-height: 0;
+  overflow-y: auto;
+  /* No rail at rest: it would eat 8px of a 64px column. */
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  /* Clipped rows fade out instead of ending in a hard cut, so a scrolling
+     rail always shows that there is more. */
+  mask-image: linear-gradient(180deg, transparent 0, #000 10px, #000 calc(100% - 10px), transparent 100%);
+}
+
+.sidebar:hover .sidebar__middle,
+.sidebar__middle:focus-within {
   scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+}
+
+/* The rail has no room for text, so a row names itself in a flyout to its
+   right on hover or keyboard focus. Fixed: the scrolling middle would clip an
+   absolutely positioned one. */
+.sidebar__flyout {
+  position: fixed;
+  left: calc(var(--sidebar-width) + 20px);
+  z-index: 30;
+  padding: 4px 9px;
+  border-radius: 4px;
+  background: rgba(20, 22, 25, 0.96);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 
 .sidebar__list {
@@ -965,8 +995,8 @@ button:disabled {
   box-shadow: 0 0 0 2px var(--accent), 0 12px 26px rgba(0, 0, 0, 0.45);
 }
 
-/* Play action: the card itself opens the detail page; this is the only control
-   that resumes playback. Hidden until hover/focus so the card stays calm. */
+/* The card itself resumes playback; this disc is the visible affordance for
+   that (not a control), so it stays on at rest and brightens on hover. */
 .continue-card__play {
   position: absolute;
   top: calc((100% - var(--continue-card-text-h)) / 2);
@@ -976,14 +1006,13 @@ button:disabled {
   width: 48px;
   height: 48px;
   place-items: center;
-  padding: 0;
-  border: 0;
   border-radius: 50%;
   color: var(--accent-ink);
   background: rgba(229, 160, 13, 0.92);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
-  opacity: 0;
-  transform: translate(-50%, -50%) scale(0.9);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  /* Always visible (touch has no hover) but calm at rest. */
+  opacity: 0.45;
+  transform: translate(-50%, -50%) scale(0.94);
   transition: opacity 0.16s ease, transform 0.16s ease;
   pointer-events: none;
 }
@@ -992,7 +1021,33 @@ button:disabled {
 .continue-card:focus-within .continue-card__play {
   opacity: 1;
   transform: translate(-50%, -50%) scale(1);
-  pointer-events: auto;
+}
+
+/* Secondary action: visible on hover/keyboard focus, always in the DOM so it
+   can be tabbed to. */
+.continue-card__details {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.66);
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0;
+  transition: opacity 0.16s ease, background-color 0.16s ease;
+}
+
+.continue-card:hover .continue-card__details,
+.continue-card:focus-within .continue-card__details {
+  opacity: 1;
+}
+
+.continue-card__details:hover {
+  background: rgba(0, 0, 0, 0.85);
 }
 
 .poster-card__play {
@@ -2377,6 +2432,47 @@ button:disabled {
 
 /* ---- narrow windows ------------------------------------------------------------------- */
 
+/* Short windows: 520x320 is the app minimum, and the first screen must still
+   reach the play button there. The hero gives up its 440px floor and one title
+   step instead of pushing the actions below the fold. */
+@media (max-height: 600px) {
+  .detail-cinema {
+    min-height: clamp(180px, 46vh, 300px);
+    margin-bottom: 22px;
+  }
+
+  .detail-cinema__content {
+    gap: max(5px, calc(8 * var(--hero-unit)));
+    padding-bottom: max(12px, calc(22 * var(--hero-unit)));
+  }
+
+  .detail-title {
+    font-size: max(28px, calc(72 * var(--hero-unit)));
+    line-height: 1.08;
+  }
+
+  .detail-title.is-title-long {
+    font-size: max(24px, calc(52 * var(--hero-unit)));
+  }
+
+  .detail-title.is-title-xlong {
+    font-size: max(20px, calc(40 * var(--hero-unit)));
+  }
+
+  .detail-actions .button--large {
+    min-height: 38px;
+    padding: 0 max(16px, calc(20 * var(--hero-unit)));
+    font-size: 14px;
+  }
+
+  .detail-action-toggle {
+    height: 36px;
+    min-height: 36px;
+    padding: 0 max(11px, calc(14 * var(--hero-unit)));
+    font-size: 13px;
+  }
+}
+
 @media (max-width: 1100px) {
   .hub__track {
     grid-auto-columns: 208px;
@@ -2403,6 +2499,36 @@ button:disabled {
   }
 
 
+}
+
+/* Short windows (the app minimum is 520x320): 40px rows keep the six-library
+   list plus Settings readable without scrolling the whole rail. */
+@media (max-height: 600px) {
+  .sidebar {
+    padding-top: 8px;
+  }
+
+  .sidebar__item {
+    height: 40px;
+  }
+
+  .sidebar__list--views {
+    margin-top: 4px;
+    padding-top: 4px;
+  }
+
+  .sidebar__skeleton {
+    gap: 10px;
+    padding: 4px 0;
+  }
+
+  .sidebar__skeleton span {
+    height: 30px;
+  }
+
+  .sidebar__status {
+    margin-top: 6px;
+  }
 }
 
 @media (max-width: 760px) {

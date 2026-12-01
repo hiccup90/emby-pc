@@ -198,7 +198,9 @@ input:focus:not(:focus-visible) {
   display: flex;
   min-height: 0;
   flex-direction: column;
-  padding: 6px 0;
+  /* Bottom padding: with the panel clamped on a short window the last row used
+     to sit flush against the popover edge and read as clipped. */
+  padding: 6px 0 10px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
