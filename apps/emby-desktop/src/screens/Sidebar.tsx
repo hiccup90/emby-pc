@@ -24,6 +24,8 @@ interface SidebarProps {
   loading: boolean;
   /** One short line when there is nothing to list (preview, error, empty). */
   status: string | null;
+  /** A failed library read is red and dotted instead of plain secondary text. */
+  statusTone?: "normal" | "error";
   onSelect: (viewId: string) => void;
   activeNav?: "home" | "search" | "settings" | null;
   onHome?: () => void;
@@ -37,6 +39,7 @@ export default function Sidebar({
   activeViewId,
   loading,
   status,
+  statusTone = "normal",
   onSelect,
   activeNav = null,
   onHome,
@@ -95,15 +98,20 @@ export default function Sidebar({
       ) : (
         loading && (
           <div className="sidebar__skeleton" aria-hidden="true">
-            <span />
-            <span />
-            <span />
+            {Array.from({ length: 6 }, (_, index) => (
+              <span key={index} />
+            ))}
           </div>
         )
       )}
       {status && (
-        <p className="sidebar__status" role="status">
-          {status}
+        <p
+          className={`sidebar__status${statusTone === "error" ? " is-error" : ""}`}
+          role="status"
+          title={status}
+        >
+          <span className="sidebar__status-dot" aria-hidden="true" />
+          <span>{status}</span>
         </p>
       )}
       {onSettings && (

@@ -5,47 +5,6 @@
   padding-top: 22px;
 }
 
-.settings-header {
-  display: flex;
-  align-items: flex-start;
-  gap: 16px;
-  margin: 0 0 30px;
-}
-
-.settings-header__back {
-  display: grid;
-  width: 38px;
-  height: 38px;
-  flex: 0 0 auto;
-  margin-top: 2px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  place-items: center;
-  color: var(--text-2);
-  background: rgba(255, 255, 255, 0.06);
-  transition:
-    color 0.15s ease,
-    background 0.15s ease;
-}
-
-.settings-header__back:hover {
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.13);
-}
-
-.settings-header__title {
-  margin: 0;
-  font-size: 26px;
-  font-weight: 700;
-}
-
-.settings-header__subtitle {
-  margin: 6px 0 0;
-  color: var(--text-3);
-  font-size: 13.5px;
-}
-
 .settings-section {
   margin: 0 0 30px;
 }
@@ -109,9 +68,25 @@
   font-variant-numeric: tabular-nums;
 }
 
+.settings-path-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 12px;
+}
+
+.settings-path__copy {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
 .settings-path {
   display: block;
   max-width: 100%;
+  min-width: 0;
+  flex: 1 1 auto;
   padding: 8px 12px;
   overflow-x: auto;
   border-radius: var(--radius);
@@ -245,7 +220,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .settings-header__back,
   .settings-segmented__option,
   .settings-toggle,
   .settings-toggle__thumb {
@@ -255,19 +229,18 @@
 
 /* Backend-backed state: load/save feedback and disabled controls. */
 
-.settings-header__status {
+/* Save feedback, in the shared page header's aside slot. */
+.settings-status {
   display: inline-flex;
   min-height: 20px;
   align-items: center;
   gap: 6px;
-  margin-top: 4px;
-  margin-left: auto;
   color: var(--text-3);
   font-size: 13px;
   white-space: nowrap;
 }
 
-.settings-header__status--saved {
+.settings-status--saved {
   color: var(--accent);
 }
 
@@ -299,12 +272,9 @@
 }
 
 @media (max-width: 640px) {
-  .settings-header {
+  /* Title and save state stack instead of squeezing the subtitle. */
+  .page-head {
     flex-wrap: wrap;
-  }
-
-  .settings-header__status {
-    width: 100%;
-    margin-left: 54px;
+    gap: 8px 16px;
   }
 }

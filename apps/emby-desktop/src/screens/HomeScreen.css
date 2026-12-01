@@ -55,9 +55,28 @@
     linear-gradient(180deg, #0b0c0e 0%, rgba(11, 12, 14, 0.72) 8%, transparent 30%);
 }
 
+/* A transparent button over the whole still: clicking the artwork or the
+   title opens the item, exactly like the card below. */
+.home-hero__open {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.home-hero__open:focus-visible {
+  outline-offset: -3px;
+}
+
 .home-hero__content {
   position: relative;
-  z-index: 1;
+  z-index: 2;
+  /* Text falls through to the open button; the actions stay clickable. */
+  pointer-events: none;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   width: min(calc(720 * var(--home-unit)), 100%);
@@ -99,6 +118,23 @@
   text-wrap: balance;
   text-transform: uppercase;
   text-shadow: 0 4px 34px rgba(0, 0, 0, 0.45);
+}
+
+/* CJK display titles: the tight 0.84 leading is a Latin-caps setting whose
+   line boxes cut through stacked hanzi. Long Chinese names also drop a size
+   step so a 22-glyph title still reads in two lines instead of four. */
+.home-hero__title.is-title-cjk {
+  max-width: 100%;
+  letter-spacing: 0;
+  line-height: 1.02;
+}
+
+.home-hero__title.is-title-long {
+  font-size: calc(66 * var(--home-unit));
+}
+
+.home-hero__title.is-title-xlong {
+  font-size: calc(50 * var(--home-unit));
 }
 
 .home-hero__subtitle {
@@ -164,6 +200,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.home-hero__content button {
+  pointer-events: auto;
+}
+
 .home-hero__actions {
   display: flex;
   align-items: center;
@@ -192,6 +232,23 @@
   padding: 0 max(18px, calc(22 * var(--home-unit)));
   border-radius: 999px;
   font-weight: 600;
+}
+
+/* The second, quieter action: a word instead of an ⓘ glyph, so "详情" reads
+   as a destination rather than as an info tooltip. */
+.home-hero .home-hero__details {
+  gap: 7px;
+  border: 0;
+  min-height: max(40px, calc(48 * var(--home-unit)));
+  padding: 0 max(15px, calc(19 * var(--home-unit)));
+  border-radius: 999px;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.42);
+  font-weight: 600;
+}
+
+.home-hero .home-hero__details:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.62);
 }
 
 .home-hero .home-hero__icon {
@@ -236,6 +293,11 @@
   width: 42%;
 }
 
+/* Page-level failure (the library list itself), not a single row. */
+.home-page__notice {
+  margin: 18px 0 16px;
+}
+
 .home-hub {
   margin: 0 0 38px;
 }
@@ -259,34 +321,6 @@
 /* Placeholder while a row's first request is in flight. */
 .home-skeleton {
   pointer-events: none;
-}
-
-.home-hub__error {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0;
-  padding: 11px 14px;
-  border-left: 3px solid var(--danger);
-  border-radius: 4px;
-  color: var(--text);
-  background: rgba(229, 101, 107, 0.08);
-  font-size: 13px;
-}
-
-.home-hub__retry {
-  padding: 3px 9px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 4px;
-  color: inherit;
-  background: rgba(255, 255, 255, 0.06);
-  font-size: 12.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.home-hub__retry:hover {
-  background: rgba(255, 255, 255, 0.14);
 }
 
 /* All libraries switched off, or none of them has anything yet. */

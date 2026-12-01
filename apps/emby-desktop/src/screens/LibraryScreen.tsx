@@ -7,7 +7,7 @@ import type {
 } from "../emby/useEmby";
 import { collectionTypeOf } from "../emby/library";
 import type { LibraryViewMode } from "../settings/tauri";
-import { ErrorNotice } from "./shared";
+import { ErrorNotice, LoadingNotice, PageHeader } from "./shared";
 import { PosterCard } from "./cards";
 import LibraryToolbar from "./LibraryToolbar";
 
@@ -28,19 +28,16 @@ export interface LibraryScreenProps {
 
 const SKELETON_COUNT = 14;
 
-function LibrarySkeleton({ label, landscape }: { label: string; landscape: boolean }) {
+function LibrarySkeleton({ landscape }: { landscape: boolean }) {
   return (
-    <div className="loading-state" role="status" aria-live="polite">
-      <span className="visually-hidden">{label}</span>
-      <div className={`poster-grid${landscape ? " poster-grid--landscape" : ""}`} aria-hidden="true">
-        {Array.from({ length: SKELETON_COUNT }, (_, index) => (
-          <span className="skeleton-card" key={index}>
-            <span className={`skeleton-block${landscape ? " skeleton-block--landscape" : ""}`} />
-            <span className="skeleton-line" />
-            <span className="skeleton-line skeleton-line--short" />
-          </span>
-        ))}
-      </div>
+    <div className={`poster-grid${landscape ? " poster-grid--landscape" : ""}`} aria-hidden="true">
+      {Array.from({ length: SKELETON_COUNT }, (_, index) => (
+        <span className="skeleton-card" key={index}>
+          <span className={`skeleton-block${landscape ? " skeleton-block--landscape" : ""}`} />
+          <span className="skeleton-line" />
+          <span className="skeleton-line skeleton-line--short" />
+        </span>
+      ))}
     </div>
   );
 }
@@ -108,10 +105,12 @@ export default function LibraryScreen({
     <main className="page">
       {booting ? (
         <>
-          <div className="page-header">
-            <h1 className="page-title">{view?.name ?? "媒体库"}</h1>
-          </div>
-          <LibrarySkeleton label={view ? `正在读取「${view.name}」…` : "正在读取媒体库…"} landscape={landscape} />
+          <PageHeader title={view?.name ?? "媒体库"} />
+          <LoadingNotice
+            label={view ? `正在读取「${view.name}」…` : "正在读取媒体库…"}
+            onRetry={library.reload}
+          />
+          <LibrarySkeleton landscape={landscape} />
         </>
       ) : blockingError ? (
         <div className="page-message">
@@ -121,14 +120,11 @@ export default function LibraryScreen({
         <p className="empty-state">服务器没有返回可用的媒体库。</p>
       ) : (
         <section aria-labelledby="library-title">
-          <div className="page-header">
-            <h1 className="page-title" id="library-title">
-              {view?.name ?? "媒体库"}
-            </h1>
-            {library.totalItems > 0 && (
-              <span className="page-count">{library.totalItems} 项</span>
-            )}
-          </div>
+          <PageHeader
+            title={view?.name ?? "媒体库"}
+            titleId="library-title"
+            aside={library.totalItems > 0 ? <span className="page-count">{library.totalItems} 项</span> : undefined}
+          />
 
           <LibraryToolbar
             value={query}
@@ -140,7 +136,10 @@ export default function LibraryScreen({
           />
 
           {refetching && library.items.length === 0 ? (
-            <LibrarySkeleton label="正在按新的排序与筛选重新读取…" landscape={landscape} />
+            <>
+              <LoadingNotice label="正在按新的排序与筛选重新读取…" onRetry={library.reload} />
+              <LibrarySkeleton landscape={landscape} />
+            </>
           ) : library.items.length === 0 ? (
             <p className="empty-state">{emptyLabel}</p>
           ) : (

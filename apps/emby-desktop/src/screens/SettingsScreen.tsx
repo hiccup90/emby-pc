@@ -7,7 +7,7 @@ import { DEFAULT_APP_SETTINGS, getSettings, saveSettings } from "../settings/tau
 import type { AppSettings, VideoQuality } from "../settings/tauri";
 import type { SkipIntroMode } from "../player/contract";
 import { useAsyncResource } from "../emby/useAsyncResource";
-import { ErrorNotice, Icon, useEscape } from "./shared";
+import { ErrorNotice, Icon, PageHeader, useEscape } from "./shared";
 import "./SettingsScreen.css";
 
 interface SettingsScreenProps {
@@ -45,6 +45,9 @@ const SKIP_INTRO_OPTIONS: Array<{ value: SkipIntroMode; label: string; title: st
 ];
 
 const PAGE_SIZE_OPTIONS: readonly number[] = [60, 120, 240];
+/** Shown in 关于; the player reads this exact file (see settings.rs). */
+const MPV_CONF_PATH = "%APPDATA%\\com.ember.emby-desktop\\mpv.conf";
+const COPIED_NOTICE_MS = 1800;
 const SAVED_NOTICE_MS = 2400;
 
 function pageSizeOptionsFor(pageSize: number): readonly number[] {
@@ -61,6 +64,8 @@ export default function SettingsScreen({ views, onBack, onSettingsChange }: Sett
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [version, setVersion] = useState("0.1.0");
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const savedTimerRef = useRef<number | null>(null);
   const onSettingsChangeRef = useRef(onSettingsChange);
   const load = useAsyncResource<AppSettings>(() => getSettings(), "settings", {
@@ -100,9 +105,24 @@ export default function SettingsScreen({ views, onBack, onSettingsChange }: Sett
 
   useEscape(onBack);
 
+  const copyMpvPath = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(MPV_CONF_PATH);
+      setCopied(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, COPIED_NOTICE_MS);
+    } catch {
+      // Clipboard access can be denied by the webview; the path stays selectable.
+    }
+  }, []);
+
   useEffect(
     () => () => {
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     },
     [],
   );
@@ -172,32 +192,29 @@ export default function SettingsScreen({ views, onBack, onSettingsChange }: Sett
 
   return (
     <main className="page settings-page">
-      <header className="settings-header">
-        <button type="button" className="settings-header__back" onClick={onBack} aria-label="返回媒体库">
-          <Icon name="arrow-left" size={18} />
-        </button>
-        <div className="settings-header__text">
-          <h1 className="settings-header__title">设置</h1>
-          <p className="settings-header__subtitle">播放与浏览偏好保存在本机，重启应用后仍然生效。</p>
-        </div>
-        <span
-          className={`settings-header__status${saved ? " settings-header__status--saved" : ""}`}
-          role="status"
-          aria-live="polite"
-        >
-          {saving ? (
-            <>
-              <span className="spinner spinner--small" aria-hidden="true" />
-              正在保存…
-            </>
-          ) : saved ? (
-            <>
-              <Icon name="check" size={15} />
-              已保存
-            </>
-          ) : null}
-        </span>
-      </header>
+      <PageHeader
+        title="设置"
+        subtitle="播放与浏览偏好保存在本机，重启应用后仍然生效。"
+        aside={
+          <span
+            className={`settings-status${saved ? " settings-status--saved" : ""}`}
+            role="status"
+            aria-live="polite"
+          >
+            {saving ? (
+              <>
+                <span className="spinner spinner--small" aria-hidden="true" />
+                正在保存…
+              </>
+            ) : saved ? (
+              <>
+                <Icon name="check" size={15} />
+                已保存
+              </>
+            ) : null}
+          </span>
+        }
+      />
 
       {loadError && (
         <div className="settings-alert">
@@ -425,7 +442,7 @@ export default function SettingsScreen({ views, onBack, onSettingsChange }: Sett
               <div className="settings-row">
                 <span className="settings-row__text">
                   <span className="settings-row__label">应用版本</span>
-                  <span className="settings-row__hint">Emby Desktop</span>
+                  <span className="settings-row__hint">Emby PC</span>
                 </span>
                 <span className="settings-value">v{version}</span>
               </div>
@@ -436,7 +453,16 @@ export default function SettingsScreen({ views, onBack, onSettingsChange }: Sett
                     播放器高级参数保存在此文件中，修改后重启播放器生效。
                   </span>
                 </span>
-                <code className="settings-path">%APPDATA%\com.ember.emby-desktop\mpv.conf</code>
+                <div className="settings-path-row">
+                  <code className="settings-path">{MPV_CONF_PATH}</code>
+                  <button
+                    type="button"
+                    className="button button--secondary settings-path__copy"
+                    onClick={() => void copyMpvPath()}
+                  >
+                    {copied ? "已复制" : "复制路径"}
+                  </button>
+                </div>
               </div>
             </div>
           </section>

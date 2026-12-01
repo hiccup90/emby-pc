@@ -34,7 +34,7 @@ import {
   IDENTIFY_ITEM_TYPES,
 } from "./screens/ItemActions";
 import type { ItemActionContextValue, ItemMenuState } from "./screens/ItemActions";
-import { BrandMark, ErrorNotice } from "./screens/shared";
+import { BrandMark, ErrorNotice, ScrollOverlay } from "./screens/shared";
 import PlayerPage from "./player/PlayerPage";
 import type { PlaybackMeta } from "./player/contract";
 import { DEFAULT_APP_SETTINGS, getSettings, saveSettings } from "./settings/tauri";
@@ -766,14 +766,21 @@ export default function App() {
           : library.status === "ready"
             ? "没有可用的媒体库"
             : null;
+  const sidebarStatusTone = sidebarStatus === "媒体库读取失败" ? "error" : "normal";
 
   return (
     <ItemActionContext.Provider value={itemActions}>
     <div className={`app-shell app-shell--${route.screen}`}>
       <TitleBar
         account={account}
-        onBack={route.screen === "detail" ? leaveDetail : undefined}
-        backLabel="返回"
+        onBack={
+          route.screen === "detail"
+            ? leaveDetail
+            : route.screen === "settings"
+              ? () => setRoute({ screen: "home" })
+              : undefined
+        }
+        backLabel={route.screen === "settings" ? "返回首页" : "返回"}
       />
       <div className="app-body">
         {browsing && (
@@ -782,6 +789,7 @@ export default function App() {
             activeViewId={library.view?.id ?? null}
             loading={sidebarLoading}
             status={sidebarStatus}
+            statusTone={sidebarStatusTone}
             onSelect={chooseView}
             activeNav={
               route.screen === "home"
@@ -803,6 +811,7 @@ export default function App() {
             onSettings={() => setRoute({ screen: "settings" })}
           />
         )}
+        <ScrollOverlay target={contentRef} />
         <div className="app-content" ref={contentRef}>
           {playbackError && (
             <div className="app-content__notice" style={{ padding: "16px 40px 0" }}>
@@ -831,12 +840,15 @@ export default function App() {
               resumeStatus={library.resumeStatus}
               resumeError={library.resumeError}
               views={homeViews}
+              viewsStatus={library.viewsStatus}
+              viewsError={library.error}
               userId={session?.userId ?? ""}
               onOpen={openItem}
               onPlay={resumeItem}
               onSeeAll={goToLibrary}
               onSeeLibrary={chooseView}
               onRetryResume={library.retryResume}
+              onRetryViews={library.reload}
             />
           )}
 

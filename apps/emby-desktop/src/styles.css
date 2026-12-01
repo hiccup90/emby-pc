@@ -28,7 +28,11 @@
   --line-strong: rgba(255, 255, 255, 0.14);
   --text: #f4f1ea;
   --text-2: rgba(244, 241, 234, 0.72);
-  --text-3: rgba(244, 241, 234, 0.44);
+  /* Secondary small print (poster year, counts, setting hints). 0.44 measured
+     3.62:1 on --bg, under WCAG AA for 12.5px text; 0.52 is ~5.0:1. */
+  --text-3: rgba(244, 241, 234, 0.52);
+  /* Only for controls that are genuinely unavailable. */
+  --text-disabled: rgba(244, 241, 234, 0.38);
   --accent: #e5a00d;
   --accent-hover: #f3b52f;
   --accent-pressed: #b7800a;
@@ -113,6 +117,8 @@ button:disabled {
   clip-path: inset(50%);
 }
 
+/* One visible line above a first-paint skeleton, so a slow server does not
+   look like a frozen window. */
 /* ---- shell ---------------------------------------------------------------- */
 
 .app-shell {
@@ -151,6 +157,42 @@ button:disabled {
   height: 0;
 }
 
+/* Thin scrollbar over the page: the native rail is hidden (it reserves a
+   10px gutter), this thumb floats, fades in while scrolling or hovering the
+   right edge, and can be dragged. */
+.scroll-overlay {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 10px;
+  padding: 2px 2px;
+}
+
+.scroll-overlay__thumb {
+  position: absolute;
+  left: 2px;
+  width: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.3);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  cursor: pointer;
+}
+
+.scroll-overlay__thumb[data-visible="true"] {
+  opacity: 1;
+}
+
+.scroll-overlay:hover .scroll-overlay__thumb {
+  opacity: 1;
+}
+
+.scroll-overlay__thumb:hover {
+  background: rgba(255, 255, 255, 0.5);
+}
+
 /* ---- title bar (custom chrome for the borderless window) ------------------ */
 
 .titlebar {
@@ -179,12 +221,17 @@ button:disabled {
   gap: 8px;
 }
 
-.titlebar__back {
-  display: grid;
+.titlebar__back,
+.titlebar__back-slot {
   width: 34px;
   height: 34px;
-  place-items: center;
+  flex: 0 0 34px;
   margin-left: -8px;
+}
+
+.titlebar__back {
+  display: grid;
+  place-items: center;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -354,7 +401,7 @@ button:disabled {
 }
 
 .account__item:disabled {
-  color: var(--text-3);
+  color: var(--text-disabled);
 }
 
 /* ---- sidebar ---------------------------------------------------------------- */
@@ -374,6 +421,15 @@ button:disabled {
   overflow-y: auto;
   border-radius: 0 0 4px 4px;
   background: linear-gradient(180deg, var(--bg) 0, var(--sidebar) 26px);
+  /* No rail at rest: it would eat 8px of a 64px column. It appears once the
+     pointer is on the rail (short windows scroll it). */
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.sidebar:hover,
+.sidebar:focus-within {
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
 }
 
 .sidebar__list {
@@ -452,19 +508,55 @@ button:disabled {
   background: #fff;
 }
 
-.sidebar__label,
-.sidebar__status {
+.sidebar__label {
   display: none;
+}
+
+/* The rail has no room for a sentence, but a failed library read used to be
+   hidden outright: one short wrapped line under the list, full text in the
+   tooltip. Below 360px tall windows the rail scrolls (see the small-window
+   rules), so this never pushes Settings out of reach on its own. */
+.sidebar__status {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  margin: 10px 0 2px;
+  padding: 0 7px;
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.25;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.sidebar__status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.6;
+}
+
+.sidebar__status.is-error {
+  color: var(--danger);
+}
+
+.sidebar__status.is-error .sidebar__status-dot {
+  opacity: 1;
 }
 
 .sidebar__skeleton {
   display: grid;
-  gap: 18px;
-  padding: 14px 16px;
+  justify-items: center;
+  gap: 16px;
+  padding: 8px 0;
 }
 
+/* Same 50px rhythm as the real rows, so the rail does not resize when the
+   library list arrives. */
 .sidebar__skeleton span {
-  height: 14px;
+  width: 32px;
+  height: 34px;
 }
 
 /* ---- page frame -------------------------------------------------------------- */
@@ -492,11 +584,37 @@ button:disabled {
   }
 }
 
-.page-header {
+/* One heading for every top-level screen (22px, optional subtitle/aside). */
+.page-head {
   display: flex;
   align-items: baseline;
-  gap: 12px;
+  justify-content: space-between;
+  gap: 16px;
   margin: 0 0 18px;
+}
+
+.page-head__text {
+  min-width: 0;
+}
+
+.page-head__title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.005em;
+}
+
+.page-head__subtitle {
+  margin: 6px 0 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.page-head__aside {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
 }
 
 .page-title {
@@ -521,6 +639,72 @@ button:disabled {
 .page-message--inline {
   max-width: none;
   padding: 0 0 20px;
+}
+
+/* Visible loading line above a skeleton; after a few seconds it grows a
+   retry button, so a stalled request is never a kill-the-process situation. */
+.loading-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 0 14px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.loading-notice__retry {
+  padding: 4px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text);
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.loading-notice__retry:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* Shared "nothing to show" block: search idle, no results, empty library. */
+.empty-block {
+  display: grid;
+  max-width: 520px;
+  justify-items: center;
+  gap: 8px;
+  margin: clamp(24px, 12vh, 86px) auto 0;
+  text-align: center;
+}
+
+.empty-block__icon {
+  display: grid;
+  width: 76px;
+  height: 76px;
+  margin-bottom: 8px;
+  border-radius: 50%;
+  place-items: center;
+  color: var(--text-3);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.empty-block__title {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.empty-block__text {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.empty-block__actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
 }
 
 .empty-state {
@@ -1041,7 +1225,10 @@ button:disabled {
 .sidebar__skeleton span {
   display: block;
   border-radius: var(--radius-poster);
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0.04) 25%, rgba(255, 255, 255, 0.09) 50%, rgba(255, 255, 255, 0.04) 75%);
+  /* 0.04–0.09 composited to ~#141516–#212224 on --bg (1.1–1.3:1): essentially
+     invisible on a dark monitor. 0.07 起、0.13 峰值 reads as a placeholder
+     shape instead of a black window. */
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.07) 25%, rgba(255, 255, 255, 0.13) 50%, rgba(255, 255, 255, 0.07) 75%);
   background-size: 200% 100%;
   animation: shimmer 1.4s ease-in-out infinite;
 }
@@ -1199,8 +1386,30 @@ button:disabled {
 }
 
 .error-notice__message {
+  display: grid;
   min-width: 0;
   flex: 1 1 auto;
+  gap: 2px;
+  line-height: 1.5;
+}
+
+/* The URL-bearing backend string stays available, but folded away. */
+.error-notice__details {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.error-notice__details summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.error-notice__details code {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
   line-height: 1.5;
 }
 
@@ -1333,6 +1542,22 @@ button:disabled {
   text-shadow: 0 4px 34px rgba(0, 0, 0, 0.45);
 }
 
+/* Same CJK tiers as the home hero: looser leading for stacked hanzi, one or
+   two size steps down for long Chinese names. */
+.detail-title.is-title-cjk {
+  max-width: 100%;
+  letter-spacing: 0;
+  line-height: 1.04;
+}
+
+.detail-title.is-title-long {
+  font-size: calc(64 * var(--hero-unit));
+}
+
+.detail-title.is-title-xlong {
+  font-size: calc(48 * var(--hero-unit));
+}
+
 .detail-subtitle {
   margin: 0;
   color: var(--text-2);
@@ -1429,31 +1654,41 @@ button:disabled {
   font-weight: 600;
 }
 
+/* A quiet pill, not a bare glyph: a permanent dark tile plus the word
+   ("标记已看" / "收藏") keeps ✓ from reading as "confirm" over the hero. */
 .detail-action-toggle {
-  display: inline-grid;
-  width: max(40px, calc(54 * var(--hero-unit)));
+  display: inline-flex;
+  width: auto;
   height: max(40px, calc(54 * var(--hero-unit)));
   min-height: max(40px, calc(54 * var(--hero-unit)));
-  place-items: center;
-  padding: 0;
+  align-items: center;
+  gap: 7px;
+  padding: 0 max(14px, calc(19 * var(--hero-unit)));
   border: 0;
-  border-radius: 50%;
-  color: rgba(244, 241, 234, 0.72);
-  background: transparent;
-  filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.55));
+  border-radius: 999px;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.42);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  font-size: 14px;
+  font-weight: 600;
   transition:
     color 0.15s ease,
     background-color 0.15s ease;
 }
 
+.detail-action-toggle__label {
+  white-space: nowrap;
+}
+
 .detail-action-toggle:hover:not(:disabled) {
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  background: rgba(0, 0, 0, 0.62);
 }
 
 .detail-action-toggle.is-active {
   color: var(--accent);
-  background: rgba(229, 160, 13, 0.14);
+  background: rgba(229, 160, 13, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(229, 160, 13, 0.42);
 }
 
 .detail-action-toggle.is-active:hover:not(:disabled) {

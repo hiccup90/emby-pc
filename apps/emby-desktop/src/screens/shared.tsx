@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
 
 export type IconName =
   | "arrow-left"
@@ -228,6 +228,31 @@ export function MediaArtwork({
   );
 }
 
+const URL_IN_TEXT = /https?:\/\/[^\s）)]+/i;
+const CJK_TEXT = /[\u4e00-\u9fff]/;
+
+/**
+ * Split one error line into the sentence a person reads and the raw backend
+ * text behind it. Backend messages embed the request URL ("Emby 服务器出错
+ * （HTTP 500）：http://emby.home:8096/..."), which is both an internal address
+ * and unreadable; the URL only survives inside the folded "详情" line.
+ */
+function splitErrorText(message: string): { text: string; detail: string | null } {
+  if (!URL_IN_TEXT.test(message)) {
+    return CJK_TEXT.test(message)
+      ? { text: message, detail: null }
+      : { text: "读取失败，请稍后重试。", detail: message };
+  }
+  const stripped = message
+    .replace(new RegExp(URL_IN_TEXT, "gi"), "")
+    .replace(/[\s（(：:，,]+$/u, "")
+    .trim();
+  return {
+    text: CJK_TEXT.test(stripped) ? stripped : "读取失败，请稍后重试。",
+    detail: message.trim(),
+  };
+}
+
 interface ErrorNoticeProps {
   message: string;
   onRetry?: () => void;
@@ -239,18 +264,237 @@ export function ErrorNotice({
   onRetry,
   retryLabel = "重试",
 }: ErrorNoticeProps) {
+  const { text, detail } = splitErrorText(message);
   return (
     <div className="error-notice" role="alert">
       <span className="error-notice__icon" aria-hidden="true">
         <Icon name="alert" size={17} />
       </span>
-      <span className="error-notice__message">{message}</span>
+      <span className="error-notice__message">
+        <span>{text}</span>
+        {detail && (
+          <details className="error-notice__details">
+            <summary>详情</summary>
+            <code>{detail}</code>
+          </details>
+        )}
+      </span>
       {onRetry && (
         <button className="error-notice__retry" type="button" onClick={onRetry}>
           <Icon name="refresh" size={13} />
           {retryLabel}
         </button>
       )}
+    </div>
+  );
+}
+
+interface PageHeaderProps {
+  title: string;
+  /** Anchor id, so a section can point `aria-labelledby` at the heading. */
+  titleId?: string;
+  subtitle?: string;
+  /** Secondary fact on the same line (item count, save state). */
+  aside?: ReactNode;
+}
+
+/** One page heading for every top-level screen: 22px, optional subtitle. */
+export function PageHeader({ title, titleId, subtitle, aside }: PageHeaderProps) {
+  return (
+    <header className="page-head">
+      <div className="page-head__text">
+        <h1 className="page-head__title" id={titleId}>
+          {title}
+        </h1>
+        {subtitle && <p className="page-head__subtitle">{subtitle}</p>}
+      </div>
+      {aside && <div className="page-head__aside">{aside}</div>}
+    </header>
+  );
+}
+
+interface EmptyStateProps {
+  icon?: IconName;
+  title: string;
+  description?: string;
+  /** Buttons under the text ("清空搜索"). */
+  children?: ReactNode;
+}
+
+/** Shared "nothing to show" block: search idle, no results, empty library. */
+export function EmptyState({ icon = "search", title, description, children }: EmptyStateProps) {
+  return (
+    <div className="empty-block">
+      <span className="empty-block__icon" aria-hidden="true">
+        <Icon name={icon} size={30} />
+      </span>
+      <p className="empty-block__title">{title}</p>
+      {description && <p className="empty-block__text">{description}</p>}
+      {children && <div className="empty-block__actions">{children}</div>}
+    </div>
+  );
+}
+
+interface LoadingNoticeProps {
+  label: string;
+  /** Shown once the request has been silent for `delayMs`. */
+  onRetry?: () => void;
+  delayMs?: number;
+}
+
+/**
+ * Visible loading line above a skeleton. A dark skeleton alone reads as a
+ * stuck window; after a few seconds it also offers the only way out.
+ */
+export function LoadingNotice({ label, onRetry, delayMs = 6000 }: LoadingNoticeProps) {
+  const [slow, setSlow] = useState(false);
+
+  useEffect(() => {
+    setSlow(false);
+    const timer = window.setTimeout(() => setSlow(true), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [delayMs, label]);
+
+  return (
+    <p className="loading-notice" role="status" aria-live="polite">
+      <span className="spinner spinner--small" aria-hidden="true" />
+      <span className="loading-notice__label">{label}</span>
+      {slow && onRetry && (
+        <button type="button" className="loading-notice__retry" onClick={onRetry}>
+          重试
+        </button>
+      )}
+    </p>
+  );
+}
+
+/** Thumb height in px: proportional to how much of the content is visible. */
+function thumbSize(node: HTMLElement): number {
+  return Math.max(32, Math.round((node.clientHeight / node.scrollHeight) * node.clientHeight));
+}
+
+/** Scroll so the middle of the thumb sits at `clientY` inside the track. */
+function scrollToPointer(node: HTMLElement, clientY: number): void {
+  const track = node.clientHeight;
+  const thumb = thumbSize(node);
+  const top = clientY - node.getBoundingClientRect().top - thumb / 2;
+  const ratio = top / Math.max(1, track - thumb);
+  node.scrollTop = Math.min(1, Math.max(0, ratio)) * (node.scrollHeight - track);
+}
+
+interface ScrollBarMetrics {
+  top: number;
+  height: number;
+  on: boolean;
+}
+
+/**
+ * Thin overlay scrollbar for a scroll container. The native rail is hidden
+ * because it reserves a 10px gutter; this thumb floats over the content, only
+ * appears while scrolling or hovering the edge, and can be dragged.
+ */
+export function ScrollOverlay({ target }: { target: RefObject<HTMLElement | null> }) {
+  const [bar, setBar] = useState<ScrollBarMetrics>({ top: 0, height: 0, on: false });
+  const [hover, setHover] = useState(false);
+  const [scrolling, setScrolling] = useState(false);
+  const hideTimer = useRef<number | null>(null);
+  const dragRef = useRef<{ pointerId: number; startY: number; startScroll: number } | null>(null);
+
+  useEffect(() => {
+    const node = target.current;
+    if (!node) return undefined;
+    let frame = 0;
+
+    const measure = () => {
+      frame = 0;
+      const overflow = node.scrollHeight - node.clientHeight;
+      if (overflow <= 2) {
+        setBar((current) => (current.on ? { top: 0, height: 0, on: false } : current));
+        return;
+      }
+      const height = thumbSize(node);
+      const top = Math.round((node.scrollTop / overflow) * (node.clientHeight - height));
+      setBar((current) =>
+        current.on && current.top === top && current.height === height
+          ? current
+          : { top, height, on: true },
+      );
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    };
+    const onScroll = () => {
+      schedule();
+      setScrolling(true);
+      if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+      hideTimer.current = window.setTimeout(() => setScrolling(false), 1200);
+    };
+
+    measure();
+    node.addEventListener("scroll", onScroll, { passive: true });
+    // Content height changes (a page swap, a skeleton filling in) move the
+    // thumb without a scroll event; watch the box and its children.
+    const box = new ResizeObserver(schedule);
+    box.observe(node);
+    const tree = new MutationObserver(schedule);
+    tree.observe(node, { childList: true, subtree: true });
+    return () => {
+      node.removeEventListener("scroll", onScroll);
+      box.disconnect();
+      tree.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+      if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+    };
+  }, [target]);
+
+  const endDrag = (event: ReactPointerEvent<HTMLSpanElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+  };
+
+  if (!bar.on) return null;
+  const visible = hover || scrolling;
+
+  return (
+    <div
+      className="scroll-overlay"
+      aria-hidden="true"
+      onPointerEnter={() => setHover(true)}
+      onPointerLeave={() => setHover(false)}
+      onPointerDown={(event) => {
+        const node = target.current;
+        // A click on the empty track jumps to that position.
+        if (node) scrollToPointer(node, event.clientY);
+      }}
+    >
+      <span
+        className="scroll-overlay__thumb"
+        data-visible={visible ? "true" : "false"}
+        style={{ top: `${bar.top}px`, height: `${bar.height}px` }}
+        onPointerDown={(event) => {
+          const node = target.current;
+          if (!node) return;
+          dragRef.current = {
+            pointerId: event.pointerId,
+            startY: event.clientY,
+            startScroll: node.scrollTop,
+          };
+          event.currentTarget.setPointerCapture?.(event.pointerId);
+          event.stopPropagation();
+        }}
+        onPointerMove={(event) => {
+          const node = target.current;
+          const drag = dragRef.current;
+          if (!node || !drag || drag.pointerId !== event.pointerId) return;
+          const span = Math.max(1, node.clientHeight - thumbSize(node));
+          const delta = ((event.clientY - drag.startY) / span) * (node.scrollHeight - node.clientHeight);
+          node.scrollTop = drag.startScroll + delta;
+        }}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+      />
     </div>
   );
 }

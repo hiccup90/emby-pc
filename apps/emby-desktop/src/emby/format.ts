@@ -313,3 +313,22 @@ export function subtitleStreamSummary(streams: EmbyMediaStream[]): string | null
   if (chosen) return withCount(mediaStreamLabel(chosen), count);
   return streams.some((stream) => stream.kind === "Video") ? "无" : null;
 }
+/** Count of CJK ideographs (BMP + compatibility block) in a title. */
+function cjkGlyphs(text: string): number {
+  return text.match(/[\u3400-\u9fff\uf900-\ufaff]/g)?.length ?? 0;
+}
+
+/**
+ * Extra classes for the big display titles (home hero, detail hero).
+ *
+ * The 0.84/0.86 leading is tuned for uppercase Latin: stacked CJK glyphs
+ * touch stroke to stroke, and a 15+ glyph Chinese name at 90px fills the
+ * first screen with unreadable rows. Latin titles keep the tight setting.
+ */
+export function displayTitleModifiers(text: string): string {
+  const glyphs = cjkGlyphs(text);
+  if (glyphs === 0) return "";
+  if (glyphs >= 15) return " is-title-cjk is-title-xlong";
+  if (glyphs >= 9) return " is-title-cjk is-title-long";
+  return " is-title-cjk";
+}

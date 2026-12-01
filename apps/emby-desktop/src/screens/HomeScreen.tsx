@@ -5,6 +5,7 @@ import { embyItems } from "../emby/client";
 import { decorateItems } from "../emby/artwork";
 import { includeItemTypesForView } from "../emby/library";
 import {
+  displayTitleModifiers,
   formatCommunityRating,
   formatRemainingTicks,
   formatRuntimeTicks,
@@ -15,7 +16,7 @@ import { useAsyncResource } from "../emby/useAsyncResource";
 import type { EmbyLibraryItem, EmbyLoadStatus } from "../emby/useEmby";
 import { ContinueCard, HubRow, PosterCard } from "./cards";
 import { useItemActions } from "./ItemActions";
-import { Icon, MediaArtwork, ProgressBar } from "./shared";
+import { ErrorNotice, Icon, LoadingNotice, MediaArtwork, ProgressBar } from "./shared";
 import "./HomeScreen.css";
 
 /** Fetch enough for a wide window; the grid only renders what fits. */
@@ -96,12 +97,20 @@ function HomeHero({
         loading="eager"
       />
       <div className="home-hero__scrim" aria-hidden="true" />
+      {/* The whole still opens the item; the buttons below stay on top. */}
+      <button
+        type="button"
+        className="home-hero__open"
+        onClick={() => onOpen(item)}
+        aria-label={`查看《${title}》详情`}
+        title="查看详情"
+      />
       <div className="home-hero__content">
         <p className="home-hero__kicker">
           <span className="home-hero__kicker-dot" aria-hidden="true" />
           继续观看
         </p>
-        <h1 className="home-hero__title" id="home-hero-title">
+        <h1 className={`home-hero__title${displayTitleModifiers(title)}`} id="home-hero-title">
           {title}
         </h1>
         {subtitle && <p className="home-hero__subtitle">{subtitle}</p>}
@@ -136,12 +145,12 @@ function HomeHero({
           </button>
           <button
             type="button"
-            className="home-hero__icon"
+            className="home-hero__details"
             onClick={() => onOpen(item)}
             aria-label={`查看《${title}》详情`}
-            title="查看详情"
           >
-            <Icon name="info" size={20} />
+            <Icon name="info" size={16} />
+            详情
           </button>
           {actions && (
             <button
@@ -161,14 +170,17 @@ function HomeHero({
 }
 
 /** Keeps the hero's height while continue-watching is still loading. */
-function HomeHeroSkeleton() {
+function HomeHeroSkeleton({ onRetry }: { onRetry?: () => void }) {
   return (
-    <div className="home-hero home-hero--skeleton" aria-hidden="true">
+    <div className="home-hero home-hero--skeleton">
       <div className="home-hero__content">
-        <span className="skeleton-line skeleton-line--short" />
-        <span className="skeleton-line skeleton-line--title" />
-        <span className="skeleton-line skeleton-line--meta" />
-        <span className="skeleton-line skeleton-line--button" />
+        {/* A visible line, not only the skeleton: a hung server used to look
+            like a black window with a few dim bars, and after a few seconds it
+            also offers the only action that can recover. */}
+        <LoadingNotice label="正在读取媒体库…" onRetry={onRetry} />
+        <span className="skeleton-line skeleton-line--title" aria-hidden="true" />
+        <span className="skeleton-line skeleton-line--meta" aria-hidden="true" />
+        <span className="skeleton-line skeleton-line--button" aria-hidden="true" />
       </div>
     </div>
   );
@@ -183,6 +195,12 @@ export interface HomeScreenProps {
   resumeError?: string | null;
   /** Libraries selected for the home page, already in display order. */
   views: EmbyView[];
+  /** State of the library-list request behind `views`; a failed read must
+   * never be rendered as "this library has nothing". */
+  viewsStatus: EmbyLoadStatus;
+  viewsError?: string | null;
+  /** Retry the failed library list; the rows and the hero read again with it. */
+  onRetryViews?: () => void;
   /** Resets each library row when the signed-in user changes. */
   userId: string;
   onOpen: (item: EmbyLibraryItem) => void;
@@ -302,14 +320,11 @@ function HomeSection({
         <div className="hub__header">
           <h2 className="hub__title">{title}</h2>
         </div>
-        <p className="home-hub__error" role="status">
-          {error ?? `无法读取「${title}」。`}
-          {onRetry && (
-            <button type="button" className="home-hub__retry" onClick={onRetry}>
-              重试
-            </button>
-          )}
-        </p>
+        <ErrorNotice
+          message={error ?? `无法读取「${title}」。`}
+          onRetry={onRetry}
+          retryLabel="重试"
+        />
       </section>
     );
   }
@@ -392,12 +407,11 @@ function HomeLibrarySection({
       {resource.status === "loading" || resource.status === "idle" ? (
         <HomeLibrarySkeleton />
       ) : resource.status === "error" ? (
-        <p className="home-hub__error" role="status">
-          {resource.error ?? `无法读取「${view.name}」的最近入库。`}
-          <button type="button" className="home-hub__retry" onClick={resource.reload}>
-            重试
-          </button>
-        </p>
+        <ErrorNotice
+          message={resource.error ?? `无法读取「${view.name}」的最近入库。`}
+          onRetry={resource.reload}
+          retryLabel="重试"
+        />
       ) : (
         <HomeLibraryGrid items={items} onOpen={onOpen} onPlay={onPlay} />
       )}
@@ -416,6 +430,9 @@ export default function HomeScreen({
   resumeStatus,
   resumeError,
   views,
+  viewsStatus,
+  viewsError,
+  onRetryViews,
   userId,
   onOpen,
   onPlay,
@@ -431,9 +448,13 @@ export default function HomeScreen({
   }, []);
   const allRowsEmpty =
     views.length > 0 && views.every((view) => rowStates[view.id] === "empty");
+  // A failed library list is not an empty library: showing "还没有可以展示的
+  // 内容" here sends the user looking for content that is still on the server.
+  const viewsFailed = viewsStatus === "error";
   // Only after continue-watching has answered too: otherwise the panel would
   // flash under its skeleton while the rows are already known to be empty.
   const empty =
+    !viewsFailed &&
     resumeStatus === "ready" &&
     resume.length === 0 &&
     (views.length === 0 || allRowsEmpty);
@@ -448,8 +469,17 @@ export default function HomeScreen({
       {hero ? (
         <HomeHero item={hero} onOpen={onOpen} onPlay={onPlay} />
       ) : resumeStatus === "loading" || resumeStatus === "idle" ? (
-        <HomeHeroSkeleton />
+        <HomeHeroSkeleton onRetry={onRetryViews} />
       ) : null}
+      {viewsFailed && (
+        <div className="home-page__notice">
+          <ErrorNotice
+            message={viewsError ?? "无法读取媒体库列表，请检查服务器与网络后重试。"}
+            onRetry={onRetryViews}
+            retryLabel="重新读取"
+          />
+        </div>
+      )}
       {showResumeRow && (
         <HomeSection
           title="继续观看"

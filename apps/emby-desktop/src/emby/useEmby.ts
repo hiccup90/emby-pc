@@ -12,6 +12,7 @@ import {
   embyViews,
   hasTauriRuntime,
   onEmbySessionEvent,
+  withTimeout,
 } from "./client";
 import type { EmbyCredentials } from "./client";
 import type {
@@ -39,6 +40,8 @@ export type EmbyLoadStatus = "idle" | "loading" | "ready" | "error";
 
 export interface EmbyLibraryState {
   status: EmbyLoadStatus;
+  /** Load state of the library list itself, independent of the current page. */
+  viewsStatus: EmbyLoadStatus;
   view: EmbyView | null;
   views: EmbyView[];
   items: EmbyLibraryItem[];
@@ -638,8 +641,8 @@ export function useEmbyLibrary(
     const load = async () => {
       try {
         const [viewsResult, resumeResult] = await Promise.allSettled([
-          embyViews(),
-          embyResume({ limit: RESUME_LIMIT }),
+          withTimeout(embyViews()),
+          withTimeout(embyResume({ limit: RESUME_LIMIT })),
         ]);
         if (generation !== generationRef.current) return;
         if (viewsResult.status === "rejected") throw viewsResult.reason;
@@ -848,6 +851,7 @@ export function useEmbyLibrary(
 
   return {
     status,
+    viewsStatus: store.viewsStatus,
     view,
     views: store.views,
     items: cache?.items ?? [],

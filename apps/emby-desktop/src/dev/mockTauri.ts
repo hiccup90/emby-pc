@@ -39,6 +39,9 @@ import type { AppSettings } from "../settings/tauri";
 
 const TICKS = 10_000_000;
 
+/** Mirrors HOME_ROW_FETCH in screens/HomeScreen.tsx; keep the two in sync. */
+const HOME_ROW_LIMIT = 16;
+
 const params = new URLSearchParams(window.location.search);
 const scenario = {
   signedOut: params.get("session") === "none",
@@ -834,25 +837,27 @@ async function handle(cmd: string, args: Record<string, unknown>): Promise<unkno
       if (scenario.state === "error") {
         throw {
           reason: "server_error",
-          message: "error sending request for url (http://emby.home:8096/Users/mock-user/Views)",
+          message:
+            "Emby 服务器出错（HTTP 500）：http://emby.home:8096/Users/mock-user/Views",
         };
       }
       return VIEWS;
     case "emby_items": {
       if (scenario.state === "loading") return never();
-      // Home rows are the only fixed 8-item, DateCreated-descending children
+      // Home rows are the only fixed 16-item, DateCreated-descending children
       // request; library pages use their own page size and query.
       const isHomeRow =
         Boolean(req.parentId) &&
         req.recursive === true &&
-        req.limit === 8 &&
+        req.limit === HOME_ROW_LIMIT &&
         req.sortBy === "DateCreated";
       if (isHomeRow && scenario.home === "loading") return never();
       await wait(250);
       if (isHomeRow && scenario.home === "error") {
         throw {
           reason: "server_error",
-          message: "error sending request for url (http://emby.home:8096/Users/mock-user/Items)",
+          message:
+            "Emby 服务器出错（HTTP 500）：http://emby.home:8096/Users/mock-user/Items",
         };
       }
       if (scenario.state === "empty") return { items: [], totalRecordCount: 0, startIndex: 0 };

@@ -75,6 +75,29 @@ function requireDesktop(): void {
   }
 }
 
+/** No request should leave the UI waiting forever: a hung server must end in a
+ * readable error with a retry, not in a window the user has to kill. */
+export const REQUEST_TIMEOUT_MS = 15_000;
+
+/** Reject `promise` with a readable error when it has not settled in time. */
+export function withTimeout<T>(promise: Promise<T>, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`请求超时：${Math.round(timeoutMs / 1000)} 秒内没有响应，请检查服务器与网络。`));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (reason: unknown) => {
+        clearTimeout(timer);
+        reject(reason);
+      },
+    );
+  });
+}
+
 function rawEmbyErrorMessage(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
@@ -115,7 +138,14 @@ function embyErrorReason(error: unknown): EmbySessionReason | null {
  * Tauri runtime, local guards) carry no reason and keep their own message.
  */
 export function describeEmbyError(error: unknown, fallback: string): string {
-  const message = rawEmbyErrorMessage(error).trim();
+  const raw = rawEmbyErrorMessage(error).trim();
+  // reqwest's transport text embeds the request URL, e.g. "error sending
+  // request for url (http://emby.home:8096/Users/x/Views)": untranslated and
+  // an internal address. Show the unreachable-server wording instead, whatever
+  // reason class the backend attached.
+  const message = raw.toLowerCase().includes("error sending request for url")
+    ? "无法连接 Emby 服务器，请检查地址、端口与网络。"
+    : raw;
   const reason = embyErrorReason(error);
   if (reason) return REASON_TEXT[reason] ?? message ?? fallback;
 

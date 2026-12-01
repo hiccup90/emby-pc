@@ -264,7 +264,7 @@ export default function TitleBar({ onBack, backLabel = "返回", account = null 
       onMouseDown={handleMouseDown}
     >
       <div className="titlebar__lead" data-tauri-drag-region="true">
-        {onBack && (
+        {onBack ? (
           <button
             type="button"
             className="titlebar__back"
@@ -274,6 +274,9 @@ export default function TitleBar({ onBack, backLabel = "返回", account = null 
           >
             <Icon name="arrow-left" size={18} />
           </button>
+        ) : (
+          // Reserved so the wordmark keeps one position across pages.
+          <span className="titlebar__back-slot" aria-hidden="true" />
         )}
         <BrandMark drag />
       </div>
@@ -285,6 +288,7 @@ export default function TitleBar({ onBack, backLabel = "返回", account = null 
             className="titlebar__button"
             data-window-action="minimize"
             type="button"
+            tabIndex={-1}
             title="最小化"
             aria-label="最小化窗口"
             onClick={() => void run("minimize")}
@@ -295,6 +299,7 @@ export default function TitleBar({ onBack, backLabel = "返回", account = null 
             className="titlebar__button"
             data-window-action="toggle-maximize"
             type="button"
+            tabIndex={-1}
             title={maximized ? "还原" : "最大化"}
             aria-label={maximized ? "还原窗口" : "最大化窗口"}
             aria-pressed={maximized}
@@ -306,6 +311,7 @@ export default function TitleBar({ onBack, backLabel = "返回", account = null 
             className="titlebar__button titlebar__button--close"
             data-window-action="close"
             type="button"
+            tabIndex={-1}
             title="关闭"
             aria-label="关闭窗口"
             onClick={() => void run("close")}

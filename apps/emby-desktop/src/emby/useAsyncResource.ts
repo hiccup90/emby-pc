@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { describeEmbyError } from "./client";
+import { describeEmbyError, withTimeout } from "./client";
 
 export type AsyncStatus = "idle" | "loading" | "ready" | "error";
 
@@ -48,7 +48,7 @@ export function useAsyncResource<T>(
     let cancelled = false;
     setStatus("loading");
     setError(null);
-    void loadRef.current(() => cancelled)
+    void withTimeout(loadRef.current(() => cancelled))
       .then((next) => {
         if (cancelled) return;
         setData(next);

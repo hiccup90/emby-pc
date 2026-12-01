@@ -455,6 +455,22 @@ input:focus:not(:focus-visible) {
   align-items: flex-start;
   gap: 10px;
   padding: 13px 12px 0 14px;
+  isolation: isolate;
+}
+
+/* The band is the only floating text block without a dark backing, so white
+   type over a bright scene (grass, snow, animation) disappeared. Paint a
+   Plex-style top scrim under the back button and wordmark; the mask fades the
+   right edge so the exposed-corner width never shows a hard seam. */
+.overlay__top::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(180deg, rgba(8, 10, 12, 0.62) 0%, rgba(8, 10, 12, 0.3) 56%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, #000 60%, transparent 100%);
+  mask-image: linear-gradient(90deg, #000 60%, transparent 100%);
+  content: "";
+  pointer-events: none;
 }
 
 .ov-btn--back {
@@ -508,7 +524,9 @@ input:focus:not(:focus-visible) {
 .ov-top__sub {
   max-width: min(420px, 44vw);
   overflow: hidden;
-  color: var(--ov-text-2);
+  /* 0.75 over a bright frame measured ~1.5–2.5:1; the scrim above carries most
+     of it, and 0.85 keeps the 12px episode line legible at the edges. */
+  color: rgba(255, 255, 255, 0.85);
   font-size: 12px;
   text-overflow: ellipsis;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);

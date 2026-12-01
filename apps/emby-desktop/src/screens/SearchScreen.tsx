@@ -2,7 +2,7 @@ import { useRef } from "react";
 import type { EmbyLibraryItem } from "../emby/useEmby";
 import { itemEpisodeLabel } from "../emby/format";
 import { useSearch } from "../emby/useSearch";
-import { ErrorNotice, Icon } from "./shared";
+import { EmptyState, ErrorNotice, Icon, PageHeader } from "./shared";
 import { PosterCard } from "./cards";
 import "./SearchScreen.css";
 
@@ -55,8 +55,19 @@ export default function SearchScreen({
 
   return (
     <main className="page search-page">
+      <PageHeader
+        title="搜索"
+        aside={
+          search.status === "ready" ? (
+            <span className="page-count">
+              {search.totalItems > search.items.length
+                ? `${search.items.length} / ${search.totalItems} 项`
+                : `${search.items.length} 项`}
+            </span>
+          ) : undefined
+        }
+      />
       <div className="search-hero">
-        <h1 className="search-hero__title">搜索</h1>
         <div className="search-box">
           <span className="search-box__icon" aria-hidden="true">
             <Icon name="search" size={18} />
@@ -92,13 +103,11 @@ export default function SearchScreen({
       </div>
 
       {search.status === "idle" ? (
-        <div className="search-hint">
-          <span className="search-hint__icon" aria-hidden="true">
-            <Icon name="search" size={30} />
-          </span>
-          <p className="search-hint__title">输入关键词开始搜索</p>
-          <p className="search-hint__text">搜索整个 Emby 媒体库中的电影、剧集与单集。</p>
-        </div>
+        <EmptyState
+          icon="search"
+          title="输入关键词开始搜索"
+          description="搜索整个 Emby 媒体库中的电影、剧集与单集。"
+        />
       ) : search.status === "loading" ? (
         <SearchSkeleton />
       ) : search.status === "error" ? (
@@ -110,20 +119,17 @@ export default function SearchScreen({
           />
         </div>
       ) : (
-        <section aria-labelledby="search-results-title">
-          <div className="page-header">
-            <h2 className="page-title" id="search-results-title">
-              搜索结果
-            </h2>
-            <span className="page-count">
-              {search.totalItems > search.items.length
-                ? `${search.items.length} / ${search.totalItems} 项`
-                : `${search.items.length} 项`}
-            </span>
-          </div>
-
+        <section aria-label="搜索结果">
           {search.items.length === 0 ? (
-            <p className="empty-state">没有找到与「{search.debouncedQuery}」相关的内容。</p>
+            <EmptyState
+              icon="search"
+              title={`没有找到与「${search.debouncedQuery}」相关的内容`}
+              description="试试更短的关键词，或检查有没有错别字。"
+            >
+              <button type="button" className="button button--secondary" onClick={clear}>
+                清空搜索
+              </button>
+            </EmptyState>
           ) : (
             <div className="poster-grid">
               {search.items.map((item) => {

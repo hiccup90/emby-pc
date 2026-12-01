@@ -11,6 +11,7 @@ import { safeImageUrl } from "../emby/artwork";
 import { describeEmbyError, embyItem, embySetFavorite, embySetPlayed } from "../emby/client";
 import {
   audioStreamSummary,
+  displayTitleModifiers,
   mediaStreamLabel,
   playbackMeta,
   formatCommunityRating,
@@ -941,7 +942,7 @@ export default function DetailScreen({
             <span className="detail-kicker__dot" aria-hidden="true" />
             {mediaKicker}
           </p>
-          <h1 id="detail-title" className="detail-title" ref={headingRef} tabIndex={-1}>
+          <h1 id="detail-title" className={`detail-title${displayTitleModifiers(displayTitle)}`} ref={headingRef} tabIndex={-1}>
             {displayTitle}
           </h1>
           {episode && item.seriesName && <p className="detail-subtitle">{episodeLine}</p>}
@@ -1013,8 +1014,11 @@ export default function DetailScreen({
                   {pendingAction === "played" ? (
                     <span className="spinner spinner--small" aria-hidden="true" />
                   ) : (
-                    <Icon name="check" size={19} />
+                    <Icon name="check" size={17} />
                   )}
+                  <span className="detail-action-toggle__label">
+                    {effectiveWatched ? "已看" : "标记已看"}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1028,8 +1032,11 @@ export default function DetailScreen({
                   {pendingAction === "favorite" ? (
                     <span className="spinner spinner--small" aria-hidden="true" />
                   ) : (
-                    <HeartIcon filled={favoriteState === true} size={19} />
+                    <HeartIcon filled={favoriteState === true} size={17} />
                   )}
+                  <span className="detail-action-toggle__label">
+                    {favoriteState === true ? "已收藏" : "收藏"}
+                  </span>
                 </button>
               </>
             )}
