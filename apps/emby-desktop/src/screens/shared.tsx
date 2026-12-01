@@ -423,27 +423,33 @@ export function ScrollOverlay({ target }: { target: RefObject<HTMLElement | null
       if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
       hideTimer.current = window.setTimeout(() => setScrolling(false), 1200);
     };
-    // The 10px band sits over the page's right edge, so it must stay
-    // pointer-events:none (`scroll-overlay` in styles.css): hero buttons and
-    // the wheel there belong to the page, not to a permanent hit strip. The
-    // thumb only takes the pointer while it is visible, which is what this
-    // edge watch reveals; the band itself can never receive the pointer.
-    let rightEdge = 0;
+    // The band sits over the page's right edge, so it stays pointer-events:none
+    // (`scroll-overlay` in styles.css): hero buttons and the wheel there belong
+    // to the page, not to a permanent hit strip. The thumb only takes the
+    // pointer while it is visible; watching the window (not the scroller)
+    // keeps that reveal stable once the visible thumb itself is under the
+    // pointer, which used to fire pointerleave and make the thumb flicker.
+    let edge = { right: 0, top: 0, bottom: 0 };
+    const readEdge = () => {
+      const rect = node.getBoundingClientRect();
+      edge = { right: rect.right, top: rect.top, bottom: rect.bottom };
+    };
     const onPointerMove = (event: PointerEvent) => {
-      const nearEdge = event.clientX >= rightEdge - SCROLL_REVEAL_PX;
+      const nearEdge =
+        event.clientX >= edge.right - SCROLL_REVEAL_PX &&
+        event.clientY >= edge.top &&
+        event.clientY <= edge.bottom;
       setHover((current) => (current === nearEdge ? current : nearEdge));
     };
-    const onPointerLeave = () => setHover(false);
 
     measure();
-    rightEdge = node.getBoundingClientRect().right;
+    readEdge();
     node.addEventListener("scroll", onScroll, { passive: true });
-    node.addEventListener("pointermove", onPointerMove, { passive: true });
-    node.addEventListener("pointerleave", onPointerLeave);
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
     // Content height changes (a page swap, a skeleton filling in) move the
     // thumb without a scroll event; watch the box and its children.
     const box = new ResizeObserver(() => {
-      rightEdge = node.getBoundingClientRect().right;
+      readEdge();
       schedule();
     });
     box.observe(node);
@@ -451,8 +457,7 @@ export function ScrollOverlay({ target }: { target: RefObject<HTMLElement | null
     tree.observe(node, { childList: true, subtree: true });
     return () => {
       node.removeEventListener("scroll", onScroll);
-      node.removeEventListener("pointermove", onPointerMove);
-      node.removeEventListener("pointerleave", onPointerLeave);
+      window.removeEventListener("pointermove", onPointerMove);
       box.disconnect();
       tree.disconnect();
       if (frame) cancelAnimationFrame(frame);

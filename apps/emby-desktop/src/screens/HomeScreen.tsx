@@ -97,13 +97,14 @@ function HomeHero({
         loading="eager"
       />
       <div className="home-hero__scrim" aria-hidden="true" />
-      {/* The whole still opens the item; the buttons below stay on top. */}
+      {/* Mouse-only surface: the still opens the item, but the visible 「详情」
+          pill below is the one accessible entry (one action, one name). */}
       <button
         type="button"
         className="home-hero__open"
         onClick={() => onOpen(item)}
-        aria-label={`查看《${title}》详情`}
-        title="查看详情"
+        aria-hidden="true"
+        tabIndex={-1}
       />
       <div className="home-hero__content">
         <p className="home-hero__kicker">
