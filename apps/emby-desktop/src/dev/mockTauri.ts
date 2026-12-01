@@ -19,6 +19,7 @@
  *   ?posters=none     no artwork anywhere (fallback tiles)
  *   ?home=loading     the home page's per-library "recently added" rows never finish
  *   ?home=error       the home page's per-library "recently added" rows fail
+ *   ?longtitle=1      first series gets a 15-glyph Chinese title (C2 steps)
  *   ?settings=slow    settings arrive after boot (pageSize lands mid-session)
  *   ?actions=error    delete/identify commands fail (permission/API error path)
  */
@@ -54,6 +55,8 @@ const scenario = {
   noArt: params.get("posters") === "none",
   /** Home page rows only: "loading" stalls them, "error" fails them. */
   home: params.get("home"),
+  /** Give the first series a 15-glyph Chinese title (C2 title steps). */
+  longTitle: params.get("longtitle") === "1",
   /** "slow" resolves `settings_get` after the session boot has finished. */
   settings: params.get("settings"),
   /** Delete/identify commands reject with an admin-permission style error. */
@@ -145,6 +148,13 @@ const SERIES: Array<Seed & { seasons: number[] }> = [
   ["极地", 2022, 58, ["冒险"], [6]],
   ["逆流", 2020, 49, ["犯罪", "动作"], [10]],
 ].map(([title, year, minutes, genres, seasons]) => ({ title, year, minutes, genres, seasons }) as Seed & { seasons: number[] });
+
+/** Long enough to hit the 15-glyph display-title step (see format.ts). */
+const LONG_CJK_TITLE = "大军师司马懿之军师联盟萧墙之祸";
+
+// Applied before `items` is built, so the series and every episode's
+// seriesName carry the same long title.
+if (scenario.longTitle) SERIES[0].title = LONG_CJK_TITLE;
 
 const EPISODE_NAMES = ["启程", "暗流", "回声", "失踪", "旧信", "雨夜", "对峙", "真相", "黎明", "归来", "余烬", "终章"];
 

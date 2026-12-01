@@ -452,9 +452,10 @@ export default function HomeScreen({
   // A failed library list is not an empty library: showing "还没有可以展示的
   // 内容" here sends the user looking for content that is still on the server.
   const viewsFailed = viewsStatus === "error";
-  // Only after continue-watching *and* the library list have answered: /Resume
-  // often lands first, and a slow /Views used to flash "还没有可以展示的内容"
-  // over a page that was still loading.
+  // Defensive: both states are only meaningful once they answered. The
+  // library hook flips views/resume to "ready" together, so this is not
+  // currently reachable as a race; it keeps the panel from ever appearing
+  // under a still-loading list.
   const empty =
     viewsStatus === "ready" &&
     resumeStatus === "ready" &&
