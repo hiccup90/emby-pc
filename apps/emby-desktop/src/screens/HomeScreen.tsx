@@ -451,10 +451,11 @@ export default function HomeScreen({
   // A failed library list is not an empty library: showing "还没有可以展示的
   // 内容" here sends the user looking for content that is still on the server.
   const viewsFailed = viewsStatus === "error";
-  // Only after continue-watching has answered too: otherwise the panel would
-  // flash under its skeleton while the rows are already known to be empty.
+  // Only after continue-watching *and* the library list have answered: /Resume
+  // often lands first, and a slow /Views used to flash "还没有可以展示的内容"
+  // over a page that was still loading.
   const empty =
-    !viewsFailed &&
+    viewsStatus === "ready" &&
     resumeStatus === "ready" &&
     resume.length === 0 &&
     (views.length === 0 || allRowsEmpty);
@@ -468,7 +469,12 @@ export default function HomeScreen({
     <main className="page home-page">
       {hero ? (
         <HomeHero item={hero} onOpen={onOpen} onPlay={onPlay} />
-      ) : resumeStatus === "loading" || resumeStatus === "idle" ? (
+      ) : resumeStatus === "loading" ||
+        resumeStatus === "idle" ||
+        viewsStatus === "loading" ||
+        viewsStatus === "idle" ? (
+        // No hero and nothing answered yet: keep the skeleton (and its visible
+        // loading line) instead of leaving an empty window above the rows.
         <HomeHeroSkeleton onRetry={onRetryViews} />
       ) : null}
       {viewsFailed && (

@@ -841,7 +841,7 @@ export default function App() {
               resumeError={library.resumeError}
               views={homeViews}
               viewsStatus={library.viewsStatus}
-              viewsError={library.error}
+              viewsError={library.viewsError}
               userId={session?.userId ?? ""}
               onOpen={openItem}
               onPlay={resumeItem}

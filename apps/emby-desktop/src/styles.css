@@ -159,7 +159,8 @@ button:disabled {
 
 /* Thin scrollbar over the page: the native rail is hidden (it reserves a
    10px gutter), this thumb floats, fades in while scrolling or hovering the
-   right edge, and can be dragged. */
+   right edge, and can be dragged. The band itself is inert: hero buttons and
+   the wheel live at that edge, so only the visible thumb takes the pointer. */
 .scroll-overlay {
   position: absolute;
   z-index: 4;
@@ -168,6 +169,7 @@ button:disabled {
   bottom: 0;
   width: 10px;
   padding: 2px 2px;
+  pointer-events: none;
 }
 
 .scroll-overlay__thumb {
@@ -177,16 +179,14 @@ button:disabled {
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.3);
   opacity: 0;
+  pointer-events: none;
   transition: opacity 0.2s ease;
   cursor: pointer;
 }
 
 .scroll-overlay__thumb[data-visible="true"] {
   opacity: 1;
-}
-
-.scroll-overlay:hover .scroll-overlay__thumb {
-  opacity: 1;
+  pointer-events: auto;
 }
 
 .scroll-overlay__thumb:hover {

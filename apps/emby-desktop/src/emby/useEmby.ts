@@ -42,6 +42,8 @@ export interface EmbyLibraryState {
   status: EmbyLoadStatus;
   /** Load state of the library list itself, independent of the current page. */
   viewsStatus: EmbyLoadStatus;
+  /** Why the library list failed; only set while `viewsStatus` is "error". */
+  viewsError: string | null;
   view: EmbyView | null;
   views: EmbyView[];
   items: EmbyLibraryItem[];
@@ -852,6 +854,7 @@ export function useEmbyLibrary(
   return {
     status,
     viewsStatus: store.viewsStatus,
+    viewsError: store.viewsError,
     view,
     views: store.views,
     items: cache?.items ?? [],

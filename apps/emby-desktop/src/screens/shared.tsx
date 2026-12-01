@@ -373,14 +373,8 @@ function thumbSize(node: HTMLElement): number {
   return Math.max(32, Math.round((node.clientHeight / node.scrollHeight) * node.clientHeight));
 }
 
-/** Scroll so the middle of the thumb sits at `clientY` inside the track. */
-function scrollToPointer(node: HTMLElement, clientY: number): void {
-  const track = node.clientHeight;
-  const thumb = thumbSize(node);
-  const top = clientY - node.getBoundingClientRect().top - thumb / 2;
-  const ratio = top / Math.max(1, track - thumb);
-  node.scrollTop = Math.min(1, Math.max(0, ratio)) * (node.scrollHeight - track);
-}
+/** How close to the right edge the pointer must be to reveal the thumb. */
+const SCROLL_REVEAL_PX = 16;
 
 interface ScrollBarMetrics {
   top: number;
@@ -429,17 +423,36 @@ export function ScrollOverlay({ target }: { target: RefObject<HTMLElement | null
       if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
       hideTimer.current = window.setTimeout(() => setScrolling(false), 1200);
     };
+    // The 10px band sits over the page's right edge, so it must stay
+    // pointer-events:none (`scroll-overlay` in styles.css): hero buttons and
+    // the wheel there belong to the page, not to a permanent hit strip. The
+    // thumb only takes the pointer while it is visible, which is what this
+    // edge watch reveals; the band itself can never receive the pointer.
+    let rightEdge = 0;
+    const onPointerMove = (event: PointerEvent) => {
+      const nearEdge = event.clientX >= rightEdge - SCROLL_REVEAL_PX;
+      setHover((current) => (current === nearEdge ? current : nearEdge));
+    };
+    const onPointerLeave = () => setHover(false);
 
     measure();
+    rightEdge = node.getBoundingClientRect().right;
     node.addEventListener("scroll", onScroll, { passive: true });
+    node.addEventListener("pointermove", onPointerMove, { passive: true });
+    node.addEventListener("pointerleave", onPointerLeave);
     // Content height changes (a page swap, a skeleton filling in) move the
     // thumb without a scroll event; watch the box and its children.
-    const box = new ResizeObserver(schedule);
+    const box = new ResizeObserver(() => {
+      rightEdge = node.getBoundingClientRect().right;
+      schedule();
+    });
     box.observe(node);
     const tree = new MutationObserver(schedule);
     tree.observe(node, { childList: true, subtree: true });
     return () => {
       node.removeEventListener("scroll", onScroll);
+      node.removeEventListener("pointermove", onPointerMove);
+      node.removeEventListener("pointerleave", onPointerLeave);
       box.disconnect();
       tree.disconnect();
       if (frame) cancelAnimationFrame(frame);
@@ -458,17 +471,7 @@ export function ScrollOverlay({ target }: { target: RefObject<HTMLElement | null
   const visible = hover || scrolling;
 
   return (
-    <div
-      className="scroll-overlay"
-      aria-hidden="true"
-      onPointerEnter={() => setHover(true)}
-      onPointerLeave={() => setHover(false)}
-      onPointerDown={(event) => {
-        const node = target.current;
-        // A click on the empty track jumps to that position.
-        if (node) scrollToPointer(node, event.clientY);
-      }}
-    >
+    <div className="scroll-overlay" aria-hidden="true">
       <span
         className="scroll-overlay__thumb"
         data-visible={visible ? "true" : "false"}
