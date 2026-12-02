@@ -358,14 +358,16 @@ function TrackPickers({
     })),
   ];
 
-  // On a series page the scope is the series, so the wording must say the
-  // choice covers every episode; "音轨" alone read like "this episode's track".
-  const suffix = series ? "（全剧）" : "";
+  // The scope is a tooltip, not a visible sentence: the labels stay the short
+  // "音轨"/"字幕" and the hint spells out that a series choice covers the run.
+  const scopeHint = series
+    ? "全剧生效：之后每一集都按这里的选择播放"
+    : "应用于本片播放";
   return (
-    <div className="detail-tracks">
+    <div className="detail-tracks" title={scopeHint}>
       {audioStreams.length > 1 && (
         <TrackMenu
-          label={`默认音轨${suffix}`}
+          label="音轨"
           value={String(Math.max(0, audioIndex))}
           options={audioOptions}
           onChange={(next) => {
@@ -377,7 +379,7 @@ function TrackPickers({
       )}
       {subtitleStreams.length > 0 && (
         <TrackMenu
-          label={`默认字幕${suffix}`}
+          label="字幕"
           value={subtitleIndex >= 0 ? String(subtitleIndex) : "off"}
           options={subtitleOptions}
           onChange={(next) => {
@@ -391,7 +393,6 @@ function TrackPickers({
           }}
         />
       )}
-      {series && <span className="detail-tracks__hint">整部剧生效：之后每一集都按这里的选择播放。</span>}
     </div>
   );
 }

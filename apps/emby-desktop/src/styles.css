@@ -882,6 +882,12 @@ button:disabled {
   scroll-snap-align: start;
 }
 
+/* While the pointer is dragging, snapping would pull the row back under it. */
+.hub__track.is-dragging {
+  scroll-snap-type: none;
+  user-select: none;
+}
+
 /* Plex-style paging: 44px discs that only show up while the row is in use. */
 .hub__arrow {
   position: absolute;
@@ -1132,13 +1138,15 @@ button:disabled {
   top: 8px;
   right: 8px;
   z-index: 2;
-  padding: 4px 10px;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: 50%;
+  place-items: center;
   color: var(--text);
   background: rgba(0, 0, 0, 0.66);
-  font-size: 12px;
-  font-weight: 600;
   opacity: 0;
   transition: opacity 0.16s ease, background-color 0.16s ease;
 }
@@ -1867,12 +1875,6 @@ button:disabled {
   align-items: center;
   gap: clamp(8px, calc(0.4vw + 3px), 12px) clamp(10px, calc(0.5vw + 4px), 16px);
   margin: 4px 0 0;
-}
-
-/* Says out loud what the "（全剧）" suffix means on a series page. */
-.detail-tracks__hint {
-  color: var(--text-3);
-  font-size: 12px;
 }
 
 .detail-track {
@@ -2607,6 +2609,12 @@ button:disabled {
   scroll-snap-align: start;
 }
 
+/* While the pointer is dragging, snapping would pull the row back under it. */
+.hub__track.is-dragging {
+  scroll-snap-type: none;
+  user-select: none;
+}
+
 /* Plex-style paging: 44px discs that only show up while the row is in use. */
 .hub__arrow {
   position: absolute;
@@ -2673,6 +2681,12 @@ button:disabled {
 
 .hub__track > * {
   scroll-snap-align: start;
+}
+
+/* While the pointer is dragging, snapping would pull the row back under it. */
+.hub__track.is-dragging {
+  scroll-snap-type: none;
+  user-select: none;
 }
 
 /* Plex-style paging: 44px discs that only show up while the row is in use. */

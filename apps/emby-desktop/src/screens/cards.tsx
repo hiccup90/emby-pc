@@ -205,8 +205,9 @@ export function ContinueCard({
           className="continue-card__details"
           onClick={() => onDetails(item)}
           aria-label={`查看《${title}》详情`}
+          title="查看详情"
         >
-          详情
+          <Icon name="info" size={16} />
         </button>
       )}
     </div>
@@ -317,7 +318,9 @@ export function HubRow({
     const track = event.currentTarget;
     const delta = event.clientX - drag.startX;
     if (!drag.moved) {
-      if (Math.abs(delta) < 4) return;
+      // A few pixels of hand tremor must not turn a click into a drag; past
+      // that the row follows the pointer and the click is swallowed below.
+      if (Math.abs(delta) < 6) return;
       drag.moved = true;
       track.classList.add("is-dragging");
       // Capture only after the drag threshold: a plain click must still reach
