@@ -398,6 +398,15 @@ input:focus:not(:focus-visible) {
   gap: 2px;
 }
 
+/* Audio / subtitle / chapters / info read as one group, separated from
+   mute+volume and fullscreen by a wider gap. */
+.ov-cluster {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 4px;
+}
+
 .ov-btn {
   display: grid;
   width: 36px;
@@ -559,6 +568,54 @@ input:focus:not(:focus-visible) {
   color: var(--ov-danger);
 }
 
+/* Media that will not open: the 12px red line in the corner was easy to miss,
+   so the reason and the only useful action sit in the middle of the picture. */
+.ov-error-card {
+  position: absolute;
+  top: 38%;
+  left: 50%;
+  z-index: 3;
+  display: grid;
+  min-width: 260px;
+  max-width: min(460px, calc(100% - 40px));
+  justify-items: center;
+  gap: 8px;
+  padding: 18px 22px 16px;
+  border-radius: var(--ov-radius-menu);
+  background: rgba(16, 18, 20, 0.92);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+  text-align: center;
+  transform: translate(-50%, -50%);
+}
+
+.ov-error-card__title {
+  color: var(--ov-text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ov-error-card__detail {
+  color: var(--ov-text-2);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ov-error-card__retry {
+  margin-top: 2px;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ov-accent);
+  color: var(--ov-accent-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ov-error-card__retry:hover {
+  background: #f3b52f;
+}
+
 /* Centre of the bar: elapsed / duration, with the status line under it. */
 .ov-time {
   color: var(--ov-text);
@@ -575,7 +632,7 @@ input:focus:not(:focus-visible) {
   gap: 6px;
   overflow: hidden;
   color: var(--ov-text-3);
-  font-size: 11px;
+  font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -754,14 +811,19 @@ input:focus:not(:focus-visible) {
 }
 
 @media (max-width: 760px) {
+  /* Hiding the slider left the mute button as the only volume control. Keep a
+     48px track instead: still draggable, small enough for the two-row bar. */
   .ov-slider--volume {
-    display: none;
+    width: 48px;
+    flex: 0 0 48px;
+    margin: 0 4px 0 2px;
   }
 
-  /* With the intro pill seven controls plus the elapsed time do not fit on
-   * one line. Put the transport on the left, time on top and the action row
-   * underneath; everything stays inside the existing bottom strip. */
-  .ov-controls.has-skip {
+  /* One line cannot hold the transport, the clock and seven controls (the
+   * intro pill and the 48px volume track make it worse). Put the transport on
+   * the left, time on top and the action row underneath; everything stays
+   * inside the existing bottom strip. */
+  .ov-controls {
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-rows: 30px 36px;
     align-content: center;
@@ -769,33 +831,39 @@ input:focus:not(:focus-visible) {
     padding: 0 8px 6px;
   }
 
-  .ov-controls.has-skip .ov-group--left {
+  .ov-controls .ov-group--left {
     grid-row: 2;
     grid-column: 1;
     gap: 2px;
   }
 
-  .ov-controls.has-skip .ov-group--center {
+  .ov-controls .ov-group--center {
     grid-row: 1;
     grid-column: 1 / -1;
     justify-self: center;
   }
 
-  .ov-controls.has-skip .ov-group--right {
+  .ov-controls .ov-group--right {
     grid-row: 2;
     grid-column: 3;
     justify-content: flex-end;
     gap: 0;
   }
 
+  /* 30px was below a comfortable target; keep 32 and give up the playback
+     info panel instead, which is the least used control in the row. */
   .ov-btn {
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
   }
 
   .ov-btn--play {
     width: 36px;
     height: 36px;
+  }
+
+  .ov-btn--info {
+    display: none;
   }
 
   .ov-btn--skip-intro {

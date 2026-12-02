@@ -1135,6 +1135,15 @@ export default function DetailScreen({
             </HubRow>
           </div>
         )}
+
+        {/* A seeded page paints its hero from the card the user clicked while
+            facts/cast/similar are still in flight; say so, so the content does
+            not simply "grow" under the cursor. */}
+        {detail.loading && (
+          <p className="status-line detail-loading">
+            <span className="spinner spinner--small" aria-hidden="true" /> 正在读取更多信息…
+          </p>
+        )}
       </div>
     </main>
   );

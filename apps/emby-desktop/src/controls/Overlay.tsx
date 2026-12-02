@@ -549,6 +549,8 @@ export default function Overlay() {
   const hasMedia =
     snapshot !== null && status !== "idle" && status !== "error";
   const canSeek = snapshot !== null && duration > 0 && status !== "idle" && status !== "error";
+  // Track menus only make sense once mpv has read the file.
+  const tracksReady = hasMedia && status !== "loading";
 
   // Keep the bar visible while the intro button is actionable. The Rust
   // overlay only exposes the bottom strip; moving the button into a separate
@@ -823,7 +825,11 @@ export default function Overlay() {
   const busy =
     status === "loading" || (buffering && status === "playing");
   const titleText = meta?.title || null;
-  const secondLine = displayError ?? meta?.subtitle ?? null;
+  // With a failure card on screen the corner only needs a short state word;
+  // the reason and the retry live in the card.
+  const secondLine = errorMessage
+    ? "播放失败"
+    : displayError ?? meta?.subtitle ?? null;
   // The player resolves this once per item; absent means "fall back to text".
   const logoUrl = meta?.logoUrl ?? null;
   const showLogo = Boolean(logoUrl) && !logoFailed;
@@ -1002,6 +1008,22 @@ export default function Overlay() {
         </div>
       </div>
 
+      {errorMessage && (
+        <div className="ov-error-card" role="alert">
+          <span className="ov-error-card__title">无法打开媒体</span>
+          <span className="ov-error-card__detail">{errorMessage}</span>
+          <button
+            className="ov-error-card__retry"
+            type="button"
+            data-no-drag="true"
+            onPointerDown={actionPointerDown(() => send({ type: "retry" }))}
+            onKeyDown={actionKeyDown(() => send({ type: "retry" }))}
+            onClick={swallowClick}
+          >
+            重试
+          </button>
+        </div>
+      )}
       <div className="overlay__bar" onPointerDown={handleDragStart}>
         <div
           className="ov-resize ov-resize--bottom"
@@ -1087,19 +1109,19 @@ export default function Overlay() {
                 <OverlayIcon name="previous-episode" size={22} />
               </button>
             )}
-            {errorMessage ? (
+            {errorMessage ? null : status === "loading" ? (
+              // The media is not open yet: a paused glyph here read as "already
+              // playing", so show the work in progress instead.
               <button
-                key="retry"
+                key="loading"
                 className="ov-btn ov-btn--play"
                 type="button"
                 data-no-drag="true"
-                onPointerDown={actionPointerDown(() => send({ type: "retry" }))}
-                onKeyDown={actionKeyDown(() => send({ type: "retry" }))}
-                onClick={swallowClick}
-                aria-label="重试"
-                title="重试"
+                disabled
+                aria-label="正在载入"
+                title="正在载入"
               >
-                <OverlayIcon name="retry" size={20} />
+                <span className="ov-spinner" aria-hidden="true" />
               </button>
             ) : (
               <button
@@ -1187,6 +1209,7 @@ export default function Overlay() {
               onCommit={changeVolume}
               onGestureStart={wake}
             />
+            <span className="ov-cluster">
             <button
               className={`ov-btn${menu === "audio" ? " is-active" : ""}`}
               type="button"
@@ -1194,7 +1217,7 @@ export default function Overlay() {
               onPointerDown={actionPointerDown(() => toggleMenu("audio"))}
               onKeyDown={actionKeyDown(() => toggleMenu("audio"))}
               onClick={swallowClick}
-              disabled={!hasMedia || (snapshot?.audioTracks.length ?? 0) === 0}
+              disabled={!tracksReady || (snapshot?.audioTracks.length ?? 0) === 0}
               aria-label={`音轨：${audioTitle}`}
               title="音轨"
               aria-haspopup="menu"
@@ -1209,7 +1232,7 @@ export default function Overlay() {
               onPointerDown={actionPointerDown(() => toggleMenu("subtitle"))}
               onKeyDown={actionKeyDown(() => toggleMenu("subtitle"))}
               onClick={swallowClick}
-              disabled={!hasMedia || (snapshot?.subtitleTracks.length ?? 0) === 0}
+              disabled={!tracksReady || (snapshot?.subtitleTracks.length ?? 0) === 0}
               aria-label={`字幕：${subtitleTitle}`}
               title="字幕"
               aria-haspopup="menu"
@@ -1224,7 +1247,7 @@ export default function Overlay() {
               onPointerDown={actionPointerDown(() => toggleMenu("chapters"))}
               onKeyDown={actionKeyDown(() => toggleMenu("chapters"))}
               onClick={swallowClick}
-              disabled={!hasMedia || chapters.length < 2}
+              disabled={!tracksReady || chapters.length < 2}
               aria-label="章节"
               title="章节"
               aria-haspopup="menu"
@@ -1233,13 +1256,13 @@ export default function Overlay() {
               <OverlayIcon name="chapters" />
             </button>
             <button
-              className={`ov-btn${menu === "info" ? " is-active" : ""}`}
+              className={`ov-btn ov-btn--info${menu === "info" ? " is-active" : ""}`}
               type="button"
               data-no-drag="true"
               onPointerDown={actionPointerDown(() => toggleMenu("info"))}
               onKeyDown={actionKeyDown(() => toggleMenu("info"))}
               onClick={swallowClick}
-              disabled={!hasMedia}
+              disabled={!tracksReady}
               aria-label="播放信息"
               title="播放信息"
               aria-haspopup="menu"
@@ -1247,6 +1270,7 @@ export default function Overlay() {
             >
               <OverlayIcon name="info" />
             </button>
+            </span>
             <button
               className="ov-btn"
               type="button"

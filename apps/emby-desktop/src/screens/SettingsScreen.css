@@ -112,7 +112,17 @@
   background: rgba(0, 0, 0, 0.35);
   font-family: ui-monospace, "Cascadia Mono", "Consolas", "Courier New", monospace;
   font-size: 12.5px;
-  white-space: nowrap;
+  /* A 520-wide window used to cut the path mid-segment with no way to read
+     the rest; wrap it instead, the copy button is still there. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.settings-path__error {
+  flex: 0 0 auto;
+  color: var(--danger);
+  font-size: 12px;
 }
 
 .settings-segmented {

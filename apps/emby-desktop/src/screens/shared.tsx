@@ -304,7 +304,7 @@ export function ErrorNotice({
       <span className="error-notice__icon" aria-hidden="true">
         <Icon name="alert" size={17} />
       </span>
-      <span className="error-notice__message">
+      <div className="error-notice__message">
         <span>{text}</span>
         {detail && (
           <details className="error-notice__details">
@@ -312,7 +312,7 @@ export function ErrorNotice({
             <code>{detail}</code>
           </details>
         )}
-      </span>
+      </div>
       {onRetry && (
         <button className="error-notice__retry" type="button" onClick={onRetry}>
           <Icon name="refresh" size={13} />

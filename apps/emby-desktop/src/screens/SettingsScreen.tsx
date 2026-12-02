@@ -65,6 +65,7 @@ export default function SettingsScreen({ views, onBack, onSettingsChange }: Sett
   const [saved, setSaved] = useState(false);
   const [version, setVersion] = useState("0.1.0");
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const savedTimerRef = useRef<number | null>(null);
   const onSettingsChangeRef = useRef(onSettingsChange);
@@ -108,14 +109,24 @@ export default function SettingsScreen({ views, onBack, onSettingsChange }: Sett
   const copyMpvPath = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(MPV_CONF_PATH);
+      setCopyFailed(false);
       setCopied(true);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => {
         setCopied(false);
+        setCopyFailed(false);
         copyTimerRef.current = null;
       }, COPIED_NOTICE_MS);
     } catch {
-      // Clipboard access can be denied by the webview; the path stays selectable.
+      // Clipboard access can be denied by the webview: say so, the path itself
+      // stays selectable.
+      setCopied(false);
+      setCopyFailed(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopyFailed(false);
+        copyTimerRef.current = null;
+      }, COPIED_NOTICE_MS);
     }
   }, []);
 
@@ -462,6 +473,11 @@ export default function SettingsScreen({ views, onBack, onSettingsChange }: Sett
                   >
                     {copied ? "已复制" : "复制路径"}
                   </button>
+                  {copyFailed && (
+                    <span className="settings-path__error" role="alert">
+                      复制失败，请手动选中
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

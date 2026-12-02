@@ -754,6 +754,34 @@ button:disabled {
   text-transform: uppercase;
 }
 
+@media (max-height: 520px) {
+  /* 520x320 leaves ~270px below the header: shrink the block instead of
+     pushing its button past the fold. */
+  .empty-block {
+    margin-top: 12px;
+    gap: 4px;
+  }
+
+  .empty-block__icon {
+    width: 52px;
+    height: 52px;
+    margin-bottom: 2px;
+  }
+
+  .empty-block__title {
+    font-size: 15px;
+  }
+
+  .empty-block__text {
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+
+  .empty-block__actions {
+    margin-top: 4px;
+  }
+}
+
 .empty-state {
   margin: 48px 0;
   color: var(--text-2);
@@ -1960,6 +1988,11 @@ button:disabled {
   position: relative;
 }
 
+.detail-loading {
+  margin: 22px 0 0;
+  color: var(--text-3);
+}
+
 .detail-about {
   max-width: 860px;
   margin: 0 0 26px;
@@ -1983,8 +2016,11 @@ button:disabled {
 }
 
 /* Plex's details grid: muted label column, white values. */
+/* Same reading column as the overview: the page used to run 860 (about) next
+   to 1220 (facts), so the eye had to re-find the left edge. */
 .detail-facts {
   display: flex;
+  max-width: 860px;
   flex-wrap: wrap;
   gap: 8px 56px;
   margin-top: 4px;
@@ -2048,6 +2084,10 @@ button:disabled {
 
 .episodes {
   --episode-still: clamp(112px, calc(6vw + 64px), 160px);
+  /* The one block that stays full width: mark the switch with a hairline that
+     starts on the same left edge as the text above. */
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
 
   /* Fill the detail column: a 980px cap left a large empty strip at the right
      on fullscreen windows, while the cast and similar rows already span it. */

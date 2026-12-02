@@ -3,7 +3,7 @@ import type { MouseEvent as ReactMouseEvent, ReactNode, RefObject } from "react"
 import type { EmbyView } from "../emby/contract";
 import { embyItems } from "../emby/client";
 import { decorateItems } from "../emby/artwork";
-import { includeItemTypesForView } from "../emby/library";
+import { HOME_ROW_FETCH, includeItemTypesForView } from "../emby/library";
 import {
   displayTitleModifiers,
   formatCommunityRating,
@@ -16,11 +16,17 @@ import { useAsyncResource } from "../emby/useAsyncResource";
 import type { EmbyLibraryItem, EmbyLoadStatus } from "../emby/useEmby";
 import { ContinueCard, HubRow, PosterCard } from "./cards";
 import { useItemActions } from "./ItemActions";
-import { ErrorNotice, Icon, LoadingNotice, MediaArtwork, ProgressBar } from "./shared";
+import {
+  ErrorNotice,
+  Icon,
+  LoadingNotice,
+  MediaArtwork,
+  PageHeader,
+  ProgressBar,
+} from "./shared";
 import "./HomeScreen.css";
 
 /** Fetch enough for a wide window; the grid only renders what fits. */
-const HOME_ROW_FETCH = 16;
 /** Loading placeholder count; the real row is sized after its first layout. */
 const HOME_ROW_SKELETON = 8;
 
@@ -99,12 +105,11 @@ function HomeHero({
       <div className="home-hero__scrim" aria-hidden="true" />
       {/* Mouse-only surface: the still opens the item, but the visible 「详情」
           pill below is the one accessible entry (one action, one name). */}
-      <button
-        type="button"
+      {/* Mouse-only surface; the visible 「详情」 pill is the accessible one. */}
+      <div
         className="home-hero__open"
+        role="presentation"
         onClick={() => onOpen(item)}
-        aria-hidden="true"
-        tabIndex={-1}
       />
       <div className="home-hero__content">
         <p className="home-hero__kicker">
@@ -480,6 +485,11 @@ export default function HomeScreen({
         // loading line) instead of leaving an empty window above the rows.
         <HomeHeroSkeleton onRetry={onRetryViews} />
       ) : null}
+      {!hero && !(resumeStatus === "loading" || resumeStatus === "idle") && (
+        // Without a hero the page used to start straight at a library row,
+        // with no page identity above it.
+        <PageHeader title="首页" />
+      )}
       {viewsFailed && (
         <div className="home-page__notice">
           <ErrorNotice
@@ -521,7 +531,7 @@ export default function HomeScreen({
           <span className="home-page__empty-icon" aria-hidden="true">
             <Icon name="film" size={26} />
           </span>
-          <p>{views.length > 0 ? "选中的媒体库还没有内容" : "还没有可以展示的内容"}</p>
+          <p>媒体库里还没有可显示的内容</p>
           <button type="button" className="button button--secondary" onClick={onSeeAll}>
             去媒体库看看
           </button>

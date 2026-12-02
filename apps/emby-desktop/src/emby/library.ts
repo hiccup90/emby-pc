@@ -6,6 +6,8 @@ export const LIBRARY_PAGE_SIZE = 120;
 export const LIBRARY_MAX_ITEMS = 480;
 /** Continue-watching cards stay between six and eight items. */
 export const RESUME_LIMIT = 8;
+/** Items fetched for one home "recently added" row (``?home=`` mock mirrors it). */
+export const HOME_ROW_FETCH = 16;
 
 export type LibraryCollectionType =
   | "movies"

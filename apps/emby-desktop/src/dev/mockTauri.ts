@@ -36,12 +36,12 @@ import type {
   EmbyView,
 } from "../emby/contract";
 import type { OpenRequest, PlayerSnapshot, PlayerTrack } from "../player/contract";
+import { HOME_ROW_FETCH } from "../emby/library";
 import type { AppSettings } from "../settings/tauri";
 
 const TICKS = 10_000_000;
 
-/** Mirrors HOME_ROW_FETCH in screens/HomeScreen.tsx; keep the two in sync. */
-const HOME_ROW_LIMIT = 16;
+
 
 const params = new URLSearchParams(window.location.search);
 const scenario = {
@@ -866,7 +866,7 @@ async function handle(cmd: string, args: Record<string, unknown>): Promise<unkno
       const isHomeRow =
         Boolean(req.parentId) &&
         req.recursive === true &&
-        req.limit === HOME_ROW_LIMIT &&
+        req.limit === HOME_ROW_FETCH &&
         req.sortBy === "DateCreated";
       if (isHomeRow && scenario.home === "loading") return never();
       await wait(250);
