@@ -5,6 +5,9 @@ use crate::types::{PlayerSnapshot, PlayerStatus, PlayerTrack};
 
 /// Highest `position` we trust before clamping to `duration`.
 const POSITION_EPSILON: f64 = 0.05;
+/// Ignore buffered-end jitter below this, so a cached stream does not publish
+/// a snapshot for every 1 ms the demuxer advances.
+const TIME_EPSILON: f64 = 0.25;
 
 #[derive(Debug)]
 pub struct SnapshotAssembler {
@@ -15,6 +18,8 @@ pub struct SnapshotAssembler {
     volume: f64,
     muted: bool,
     buffering: bool,
+    /// End of the demuxer cache, in seconds from the file start.
+    buffered: f64,
     video_width: i64,
     video_height: i64,
     audio_tracks: Vec<PlayerTrack>,
@@ -59,6 +64,7 @@ impl SnapshotAssembler {
             volume: 100.0,
             muted: false,
             buffering: false,
+            buffered: 0.0,
             video_width: 0,
             video_height: 0,
             audio_tracks: Vec::new(),
@@ -163,6 +169,18 @@ impl SnapshotAssembler {
         }
     }
 
+    /// `demuxer-cache-time`: the last timestamp the demuxer has buffered.
+    pub fn set_buffered(&mut self, seconds: f64) {
+        if self.status == PlayerStatus::Idle || !self.accepts_file_properties() {
+            return;
+        }
+        let next = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+        if (next - self.buffered).abs() > TIME_EPSILON {
+            self.buffered = next;
+            self.dirty = true;
+        }
+    }
+
     pub fn set_video_size(&mut self, width: i64, height: i64) {
         if self.status == PlayerStatus::Idle || !self.accepts_file_properties() {
             return;
@@ -194,6 +212,7 @@ impl SnapshotAssembler {
         self.position = start;
         self.duration = 0.0;
         self.buffering = false;
+        self.buffered = 0.0;
         self.error = None;
         // The start position is applied by mpv itself, before the first frame
         // (see `handle_open`). A post-load seek here would decode the same
@@ -343,6 +362,7 @@ impl SnapshotAssembler {
         self.position = 0.0;
         self.duration = 0.0;
         self.buffering = false;
+        self.buffered = 0.0;
         self.error = None;
         self.pending_seek = None;
         self.awaiting_start = false;
@@ -374,6 +394,11 @@ impl SnapshotAssembler {
             volume: self.volume,
             muted: self.muted,
             buffering: self.buffering,
+            buffered_seconds: if self.duration > 0.0 {
+                self.buffered.clamp(0.0, self.duration)
+            } else {
+                self.buffered.max(0.0)
+            },
             video_width: self.video_width,
             video_height: self.video_height,
             audio_tracks: self.audio_tracks.clone(),

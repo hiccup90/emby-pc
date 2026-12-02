@@ -51,6 +51,9 @@ const OBSERVED: &[(&str, MpvFormat)] = &[
     ("eof-reached", MPV_FORMAT_FLAG),
     ("idle-active", MPV_FORMAT_FLAG),
     ("paused-for-cache", MPV_FORMAT_FLAG),
+    // End of the demuxer cache in seconds from the file start; the controls
+    // draw it as the buffered segment of the seek bar.
+    ("demuxer-cache-time", MPV_FORMAT_DOUBLE),
     // Low-level notification only; the track list is re-read on the mpv thread
     // with mpv_get_property_string, never from the UI thread.
     ("track-list", MPV_FORMAT_NONE),
@@ -577,6 +580,11 @@ fn apply_property_change(
         "paused-for-cache" => {
             if let Some(value) = flag_value(property) {
                 assembler.set_buffering(value);
+            }
+        }
+        "demuxer-cache-time" => {
+            if let Some(value) = double_value(property) {
+                assembler.set_buffered(value);
             }
         }
         "track-list" => refresh_tracks(core, assembler),

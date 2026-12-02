@@ -50,6 +50,9 @@ pub struct PlayerSnapshot {
     pub volume: f64,
     pub muted: bool,
     pub buffering: bool,
+    /// End of the demuxer's buffered range, in seconds from the start
+    /// (mpv `demuxer-cache-time`). 0 when nothing is buffered ahead.
+    pub buffered_seconds: f64,
     pub video_width: i64,
     pub video_height: i64,
     pub audio_tracks: Vec<PlayerTrack>,
@@ -67,6 +70,7 @@ impl Default for PlayerSnapshot {
             volume: 100.0,
             muted: false,
             buffering: false,
+            buffered_seconds: 0.0,
             video_width: 0,
             video_height: 0,
             audio_tracks: Vec::new(),
@@ -274,6 +278,7 @@ mod tests {
             "volume",
             "muted",
             "buffering",
+            "bufferedSeconds",
             "videoWidth",
             "videoHeight",
             "audioTracks",
