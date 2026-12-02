@@ -55,18 +55,7 @@ export default function SearchScreen({
 
   return (
     <main className="page search-page">
-      <PageHeader
-        title="搜索"
-        aside={
-          search.status === "ready" ? (
-            <span className="page-count">
-              {search.totalItems > search.items.length
-                ? `${search.items.length} / ${search.totalItems} 项`
-                : `${search.items.length} 项`}
-            </span>
-          ) : undefined
-        }
-      />
+      <PageHeader title="搜索" />
       <div className="search-hero">
         <div className="search-box">
           <span className="search-box__icon" aria-hidden="true">
@@ -120,6 +109,14 @@ export default function SearchScreen({
         </div>
       ) : (
         <section aria-label="搜索结果">
+          <div className="results-head">
+            <h2 className="results-head__title">搜索结果</h2>
+            <span className="page-count">
+              {search.totalItems > search.items.length
+                ? `${search.items.length} / ${search.totalItems} 项`
+                : `${search.items.length} 项`}
+            </span>
+          </div>
           {search.items.length === 0 ? (
             <EmptyState
               icon="search"

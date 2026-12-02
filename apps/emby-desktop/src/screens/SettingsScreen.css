@@ -2,7 +2,25 @@
 
 .settings-page {
   max-width: 900px;
+  margin-inline: auto;
   padding-top: 22px;
+}
+
+/* Wide windows: the column was 900px pinned left with 400px of empty space.
+   Split the three sections into two balanced columns instead. */
+@media (min-width: 1200px) {
+  .settings-page {
+    display: grid;
+    max-width: 1180px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 0 28px;
+  }
+
+  .settings-page > .page-head,
+  .settings-page > .settings-alert {
+    grid-column: 1 / -1;
+  }
 }
 
 .settings-section {

@@ -1,9 +1,10 @@
 /* Search page: Plex-style pill search field over a poster result grid. */
 
-/* The page heading is the shared PageHeader; only the field sits here. */
+/* The page heading is the shared PageHeader; the field shares its left edge
+   (it used to be centred while the title and the grid were not). */
 .search-hero {
   max-width: 760px;
-  margin: 0 auto 28px;
+  margin: 0 0 28px;
 }
 
 .search-box {

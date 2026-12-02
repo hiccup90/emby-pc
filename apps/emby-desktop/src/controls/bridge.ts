@@ -175,6 +175,8 @@ export function createPreviewSnapshot(
     volume: 72,
     muted: false,
     buffering: state === "buffering",
+    // Preview: the placeholder stream is "buffered" well past the playhead.
+    bufferedSeconds: loading ? 0 : 21 * 60 + 47 + 90,
     videoWidth: loading ? 0 : 1920,
     videoHeight: loading ? 0 : 800,
     // mpv reports no tracks until the file is open.

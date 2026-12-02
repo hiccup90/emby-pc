@@ -737,6 +737,23 @@ button:disabled {
   margin-top: 10px;
 }
 
+/* Section heading + count above a result grid (search). */
+.results-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 16px;
+}
+
+.results-head__title {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
 .empty-state {
   margin: 48px 0;
   color: var(--text-2);
@@ -822,6 +839,63 @@ button:disabled {
 
 .hub__more:hover svg {
   transform: translateX(2px);
+}
+
+/* The row pages with the arrows below; snap keeps a page aligned to a card. */
+.hub__viewport {
+  position: relative;
+}
+
+.hub__track {
+  scroll-snap-type: x proximity;
+}
+
+.hub__track > * {
+  scroll-snap-align: start;
+}
+
+/* Plex-style paging: 44px discs that only show up while the row is in use. */
+.hub__arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 3;
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(12, 14, 16, 0.78);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+  pointer-events: none;
+}
+
+.hub__arrow--back {
+  left: 4px;
+}
+
+.hub__arrow--forward {
+  right: 4px;
+}
+
+.hub__viewport:hover .hub__arrow,
+.hub__viewport:focus-within .hub__arrow {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.hub__arrow:hover:not(:disabled) {
+  background: rgba(24, 27, 30, 0.92);
+}
+
+.hub__arrow:disabled {
+  opacity: 0.15;
+  pointer-events: none;
 }
 
 .hub__track {
@@ -1767,6 +1841,12 @@ button:disabled {
   margin: 4px 0 0;
 }
 
+/* Says out loud what the "（全剧）" suffix means on a series page. */
+.detail-tracks__hint {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
 .detail-track {
   display: inline-flex;
   align-items: center;
@@ -2474,7 +2554,64 @@ button:disabled {
 }
 
 @media (max-width: 1100px) {
-  .hub__track {
+  /* The row pages with the arrows below; snap keeps a page aligned to a card. */
+.hub__viewport {
+  position: relative;
+}
+
+.hub__track {
+  scroll-snap-type: x proximity;
+}
+
+.hub__track > * {
+  scroll-snap-align: start;
+}
+
+/* Plex-style paging: 44px discs that only show up while the row is in use. */
+.hub__arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 3;
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(12, 14, 16, 0.78);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+  pointer-events: none;
+}
+
+.hub__arrow--back {
+  left: 4px;
+}
+
+.hub__arrow--forward {
+  right: 4px;
+}
+
+.hub__viewport:hover .hub__arrow,
+.hub__viewport:focus-within .hub__arrow {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.hub__arrow:hover:not(:disabled) {
+  background: rgba(24, 27, 30, 0.92);
+}
+
+.hub__arrow:disabled {
+  opacity: 0.15;
+  pointer-events: none;
+}
+
+.hub__track {
     grid-auto-columns: 208px;
   }
 
@@ -2485,7 +2622,64 @@ button:disabled {
     padding: 12px 14px;
   }
 
-  .hub__track {
+  /* The row pages with the arrows below; snap keeps a page aligned to a card. */
+.hub__viewport {
+  position: relative;
+}
+
+.hub__track {
+  scroll-snap-type: x proximity;
+}
+
+.hub__track > * {
+  scroll-snap-align: start;
+}
+
+/* Plex-style paging: 44px discs that only show up while the row is in use. */
+.hub__arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 3;
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(12, 14, 16, 0.78);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+  pointer-events: none;
+}
+
+.hub__arrow--back {
+  left: 4px;
+}
+
+.hub__arrow--forward {
+  right: 4px;
+}
+
+.hub__viewport:hover .hub__arrow,
+.hub__viewport:focus-within .hub__arrow {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.hub__arrow:hover:not(:disabled) {
+  background: rgba(24, 27, 30, 0.92);
+}
+
+.hub__arrow:disabled {
+  opacity: 0.15;
+  pointer-events: none;
+}
+
+.hub__track {
     grid-auto-columns: 196px;
   }
 

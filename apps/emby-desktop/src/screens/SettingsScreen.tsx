@@ -251,7 +251,7 @@ export default function SettingsScreen({ views, onBack, onSettingsChange }: Sett
                 <span className="settings-row__text">
                   <span className="settings-row__label">首页媒体库</span>
                   <span className="settings-row__hint">
-                    选择要显示「最近入库」的媒体库，并按顺序排列；每行按窗口宽度显示一行，超出可点「查看全部」。
+                    选择首页要显示「最近入库」的媒体库并调整顺序；每行显示多少个由窗口宽度决定，更多内容点该行右上角的「查看全部」。
                   </span>
                 </span>
               </div>

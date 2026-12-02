@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
@@ -230,6 +230,8 @@ export function HubRow({
   children: ReactNode;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
+  /** Whether the row can still page back/forward; drives the arrow buttons. */
+  const [edges, setEdges] = useState({ back: false, forward: false });
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -243,6 +245,33 @@ export function HubRow({
   // whether they came from a mouse or a touchpad, so vertical-to-horizontal
   // conversion is limited to Shift+wheel (the standard mouse gesture).
   // The listener must be non-passive to be able to preventDefault.
+  const updateEdges = useCallback(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    const max = track.scrollWidth - track.clientWidth;
+    const next = { back: track.scrollLeft > 2, forward: max > 2 && track.scrollLeft < max - 2 };
+    setEdges((current) =>
+      current.back === next.back && current.forward === next.forward ? current : next,
+    );
+  }, []);
+
+  // The row is rebuilt when its items change, so re-measure after every
+  // render that produced new children (a fetch settling, a resize).
+  useEffect(() => {
+    updateEdges();
+    const track = trackRef.current;
+    if (!track) return undefined;
+    const observer = new ResizeObserver(updateEdges);
+    observer.observe(track);
+    return () => observer.disconnect();
+  }, [children, updateEdges]);
+
+  const page = (direction: -1 | 1) => {
+    const track = trackRef.current;
+    if (!track) return;
+    track.scrollBy({ left: direction * track.clientWidth * 0.85, behavior: "smooth" });
+  };
+
   useEffect(() => {
     const track = trackRef.current;
     if (!track) return undefined;
@@ -333,9 +362,29 @@ export function HubRow({
           {meta && <span className="hub__meta">{meta}</span>}
         </div>
       </div>
+      <div className="hub__viewport">
+        <button
+          type="button"
+          className="hub__arrow hub__arrow--back"
+          onClick={() => page(-1)}
+          disabled={!edges.back}
+          aria-label={`${title}：向前翻一页`}
+        >
+          <Icon name="chevron-left" size={22} />
+        </button>
+        <button
+          type="button"
+          className="hub__arrow hub__arrow--forward"
+          onClick={() => page(1)}
+          disabled={!edges.forward}
+          aria-label={`${title}：向后翻一页`}
+        >
+          <Icon name="chevron-right" size={22} />
+        </button>
       <div
         className={`hub__track hub__track--${variant}`}
         ref={trackRef}
+        onScroll={updateEdges}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={endDrag}
@@ -343,7 +392,8 @@ export function HubRow({
         onClickCapture={onClickCapture}
         onDragStart={(event) => event.preventDefault()}
       >
-        {children}
+          {children}
+        </div>
       </div>
     </section>
   );

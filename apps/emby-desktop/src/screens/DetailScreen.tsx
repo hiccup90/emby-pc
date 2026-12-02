@@ -302,7 +302,16 @@ function TrackMenu({
 }
 
 /** Audio/subtitle choices for the next play, remembered per movie/series. */
-function TrackPickers({ scope, streams }: { scope: string; streams: EmbyMediaStream[] }) {
+function TrackPickers({
+  scope,
+  streams,
+  series,
+}: {
+  scope: string;
+  streams: EmbyMediaStream[];
+  /** A series page: the choice is the default for every episode of it. */
+  series: boolean;
+}) {
   const audioStreams = useMemo(() => streams.filter((stream) => stream.kind === "Audio"), [streams]);
   const subtitleStreams = useMemo(
     () => streams.filter((stream) => stream.kind === "Subtitle"),
@@ -349,11 +358,14 @@ function TrackPickers({ scope, streams }: { scope: string; streams: EmbyMediaStr
     })),
   ];
 
+  // On a series page the scope is the series, so the wording must say the
+  // choice covers every episode; "音轨" alone read like "this episode's track".
+  const suffix = series ? "（全剧）" : "";
   return (
-    <div className="detail-tracks" title="播放时使用，并按本片/本剧记住选择">
+    <div className="detail-tracks">
       {audioStreams.length > 1 && (
         <TrackMenu
-          label="音轨"
+          label={`默认音轨${suffix}`}
           value={String(Math.max(0, audioIndex))}
           options={audioOptions}
           onChange={(next) => {
@@ -365,7 +377,7 @@ function TrackPickers({ scope, streams }: { scope: string; streams: EmbyMediaStr
       )}
       {subtitleStreams.length > 0 && (
         <TrackMenu
-          label="字幕"
+          label={`默认字幕${suffix}`}
           value={subtitleIndex >= 0 ? String(subtitleIndex) : "off"}
           options={subtitleOptions}
           onChange={(next) => {
@@ -379,6 +391,7 @@ function TrackPickers({ scope, streams }: { scope: string; streams: EmbyMediaStr
           }}
         />
       )}
+      {series && <span className="detail-tracks__hint">整部剧生效：之后每一集都按这里的选择播放。</span>}
     </div>
   );
 }
@@ -1043,7 +1056,7 @@ export default function DetailScreen({
             {item.type === "MusicAlbum" && <span className="detail-hint">音乐专辑暂不支持播放。</span>}
           </div>
 
-          <TrackPickers scope={item.id} streams={trackStreams} />
+          <TrackPickers scope={item.id} streams={trackStreams} series={isSeries} />
 
           {playback.error && <ErrorNotice message={playback.error} />}
           {actionError && <ErrorNotice message={actionError} />}

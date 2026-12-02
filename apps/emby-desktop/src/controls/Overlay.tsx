@@ -181,6 +181,8 @@ interface SliderProps {
   max: number;
   step?: number;
   disabled?: boolean;
+  /** End of the buffered range, in the same unit as `value`/`max`. */
+  buffered?: number;
   onChange: (value: number) => void;
   onCommit: (value: number) => void;
   onGestureStart: () => void;
@@ -205,6 +207,7 @@ function Slider({
   max,
   step = 1,
   disabled = false,
+  buffered = 0,
   onChange,
   onCommit,
   onGestureStart,
@@ -240,6 +243,13 @@ function Slider({
       data-no-drag="true"
     >
       <span className="ov-slider__rail" aria-hidden="true" />
+      {buffered > 0 && (
+        <span
+          className="ov-slider__buffered"
+          style={{ width: `${(Math.min(buffered, upper) / upper) * 100}%` }}
+          aria-hidden="true"
+        />
+      )}
       <span className="ov-slider__fill" aria-hidden="true" />
       <input
         className="ov-slider__input"
@@ -302,6 +312,12 @@ export default function Overlay() {
     hasTauriRuntime() ? null : createPreviewStats(),
   );
   const [seekDraft, setSeekDraft] = useState<number | null>(null);
+  /** Hover preview on the seek line: time under the pointer, plus the chapter
+      name when the pointer is on one of its ticks. */
+  const [seekHover, setSeekHover] = useState<{
+    left: number;
+    label: string;
+  } | null>(null);
   const [volumeDraft, setVolumeDraft] = useState<number | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [meta, setMeta] = useState<PlaybackMeta | null>(() =>
@@ -613,6 +629,22 @@ export default function Overlay() {
     : [];
 
   // ---- slider plumbing -----------------------------------------------------
+  const trackSeekHover = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!(duration > 0)) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const x = Math.min(rect.width, Math.max(0, event.clientX - rect.left));
+    const seconds = (x / rect.width) * duration;
+    const onTick = chapters.find(
+      (chapter) => Math.abs((chapter.seconds / duration) * rect.width - x) < 8,
+    );
+    const time = formatTime(seconds);
+    setSeekHover({
+      left: Math.min(rect.width - 34, Math.max(34, x)),
+      label: onTick && onTick.seconds > 0 ? `${onTick.title} · ${time}` : time,
+    });
+  };
+
   const updateSeekDraft = (value: number | null) => {
     seekDraftRef.current = value;
     setSeekDraft(value);
@@ -1003,7 +1035,16 @@ export default function Overlay() {
         />
         <div className="ov-bar__band" aria-hidden="true" />
 
-        <div className="ov-seek">
+        <div
+          className="ov-seek"
+          onPointerMove={trackSeekHover}
+          onPointerLeave={() => setSeekHover(null)}
+        >
+          {seekHover && (
+            <span className="ov-seek__bubble" style={{ left: `${seekHover.left}px` }} aria-hidden="true">
+              {seekHover.label}
+            </span>
+          )}
           {duration > 0 && chapters.length > 1 && (
             <div className="ov-seek__chapters" aria-hidden="true">
               {chapters.map((chapter, index) => (
@@ -1021,6 +1062,7 @@ export default function Overlay() {
             valueText={`${formatTime(boundedPosition)} / ${formatTime(duration)}`}
             value={boundedPosition}
             max={duration}
+            buffered={snapshot?.bufferedSeconds ?? 0}
             disabled={!canSeek}
             onChange={(value) => updateSeekDraft(value)}
             onCommit={commitSeek}

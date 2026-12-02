@@ -660,6 +660,7 @@ let snapshot: PlayerSnapshot = {
   volume: 100,
   muted: false,
   buffering: false,
+  bufferedSeconds: 0,
   videoWidth: 0,
   videoHeight: 0,
   audioTracks: [],
@@ -696,6 +697,8 @@ function openPlayer(req: OpenRequest): PlayerSnapshot {
       status: "playing",
       buffering: false,
       durationSeconds: 6780,
+      // 40 s ahead of the resume point, like a healthy network stream.
+      bufferedSeconds: (req.startSeconds ?? 0) + 40,
       videoWidth: 1920,
       videoHeight: 1080,
       audioTracks: AUDIO,
@@ -704,7 +707,11 @@ function openPlayer(req: OpenRequest): PlayerSnapshot {
   }, 500);
   ticker = window.setInterval(() => {
     if (snapshot.status === "playing") {
-      publish({ positionSeconds: Math.min(snapshot.durationSeconds, snapshot.positionSeconds + 1) });
+      publish({
+        positionSeconds: Math.min(snapshot.durationSeconds, snapshot.positionSeconds + 1),
+        // Keep the buffered end ahead of playback while the mock "streams".
+        bufferedSeconds: Math.max(snapshot.bufferedSeconds, snapshot.positionSeconds + 40),
+      });
     }
   }, 1000);
   return opened;

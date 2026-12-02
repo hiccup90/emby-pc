@@ -178,6 +178,7 @@ function HomeHeroSkeleton({ onRetry }: { onRetry?: () => void }) {
         {/* A visible line, not only the skeleton: a hung server used to look
             like a black window with a few dim bars, and after a few seconds it
             also offers the only action that can recover. */}
+        <span className="skeleton-line skeleton-line--kicker" aria-hidden="true" />
         <LoadingNotice label="正在读取媒体库…" onRetry={onRetry} />
         <span className="skeleton-line skeleton-line--title" aria-hidden="true" />
         <span className="skeleton-line skeleton-line--meta" aria-hidden="true" />

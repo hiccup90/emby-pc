@@ -28,6 +28,7 @@ function createIdleSnapshot(): PlayerSnapshot {
     volume: 72,
     muted: false,
     buffering: false,
+    bufferedSeconds: 0,
     videoWidth: 0,
     videoHeight: 0,
     audioTracks: [],
@@ -49,6 +50,7 @@ function createPreviewSnapshot(
     volume,
     muted,
     buffering: false,
+    bufferedSeconds: PREVIEW_DURATION_SECONDS,
     videoWidth: 1920,
     videoHeight: 1080,
     audioTracks: [

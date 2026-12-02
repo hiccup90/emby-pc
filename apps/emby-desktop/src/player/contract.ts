@@ -16,6 +16,8 @@ export interface PlayerSnapshot {
   volume: number;
   muted: boolean;
   buffering: boolean;
+  /** End of the buffered range in seconds (mpv `demuxer-cache-time`). */
+  bufferedSeconds: number;
   videoWidth: number;
   videoHeight: number;
   audioTracks: PlayerTrack[];
