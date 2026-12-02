@@ -16,7 +16,7 @@ export const OVERLAY_BAR_HEIGHT = 96;
  * Expanded overlay window height (bar + track popover) in logical pixels. The
  * Rust `EXPANDED_HEIGHT` mirror shrinks it on windows shorter than this.
  */
-export const OVERLAY_EXPANDED_HEIGHT = 352;
+const OVERLAY_EXPANDED_HEIGHT = 352;
 /** Expanded panel is the space above the bar (`--ov-panel-h`). */
 export const OVERLAY_PANEL_HEIGHT = OVERLAY_EXPANDED_HEIGHT - OVERLAY_BAR_HEIGHT;
 /**

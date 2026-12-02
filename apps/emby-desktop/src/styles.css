@@ -874,20 +874,6 @@ button:disabled {
   position: relative;
 }
 
-.hub__track {
-  scroll-snap-type: x proximity;
-}
-
-.hub__track > * {
-  scroll-snap-align: start;
-}
-
-/* While the pointer is dragging, snapping would pull the row back under it. */
-.hub__track.is-dragging {
-  scroll-snap-type: none;
-  user-select: none;
-}
-
 /* Plex-style paging: 44px discs that only show up while the row is in use. */
 .hub__arrow {
   position: absolute;
@@ -935,6 +921,8 @@ button:disabled {
 .hub__track {
   display: grid;
   grid-auto-columns: 226px;
+  /* Paging snaps to a card; the drag handler turns this off mid-gesture. */
+  scroll-snap-type: x proximity;
   grid-auto-flow: column;
   gap: 14px;
   margin: -6px calc(var(--page-x) * -1) 0;
@@ -948,8 +936,14 @@ button:disabled {
   mask-image: linear-gradient(90deg, transparent 0, #000 var(--page-x), #000 calc(100% - var(--page-x)), transparent 100%);
 }
 
+.hub__track > * {
+  scroll-snap-align: start;
+}
+
+/* While the pointer is dragging, snapping would pull the row back under it. */
 .hub__track.is-dragging {
   cursor: grabbing;
+  scroll-snap-type: none;
 }
 
 .hub__track img {
@@ -2596,68 +2590,6 @@ button:disabled {
 }
 
 @media (max-width: 1100px) {
-  /* The row pages with the arrows below; snap keeps a page aligned to a card. */
-.hub__viewport {
-  position: relative;
-}
-
-.hub__track {
-  scroll-snap-type: x proximity;
-}
-
-.hub__track > * {
-  scroll-snap-align: start;
-}
-
-/* While the pointer is dragging, snapping would pull the row back under it. */
-.hub__track.is-dragging {
-  scroll-snap-type: none;
-  user-select: none;
-}
-
-/* Plex-style paging: 44px discs that only show up while the row is in use. */
-.hub__arrow {
-  position: absolute;
-  top: 50%;
-  z-index: 3;
-  display: grid;
-  width: 44px;
-  height: 44px;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(12, 14, 16, 0.78);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
-  color: var(--text);
-  opacity: 0;
-  transform: translateY(-50%);
-  transition: opacity 0.15s ease, background-color 0.15s ease;
-  pointer-events: none;
-}
-
-.hub__arrow--back {
-  left: 4px;
-}
-
-.hub__arrow--forward {
-  right: 4px;
-}
-
-.hub__viewport:hover .hub__arrow,
-.hub__viewport:focus-within .hub__arrow {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.hub__arrow:hover:not(:disabled) {
-  background: rgba(24, 27, 30, 0.92);
-}
-
-.hub__arrow:disabled {
-  opacity: 0.15;
-  pointer-events: none;
-}
 
 .hub__track {
     grid-auto-columns: 208px;
@@ -2670,68 +2602,6 @@ button:disabled {
     padding: 12px 14px;
   }
 
-  /* The row pages with the arrows below; snap keeps a page aligned to a card. */
-.hub__viewport {
-  position: relative;
-}
-
-.hub__track {
-  scroll-snap-type: x proximity;
-}
-
-.hub__track > * {
-  scroll-snap-align: start;
-}
-
-/* While the pointer is dragging, snapping would pull the row back under it. */
-.hub__track.is-dragging {
-  scroll-snap-type: none;
-  user-select: none;
-}
-
-/* Plex-style paging: 44px discs that only show up while the row is in use. */
-.hub__arrow {
-  position: absolute;
-  top: 50%;
-  z-index: 3;
-  display: grid;
-  width: 44px;
-  height: 44px;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: rgba(12, 14, 16, 0.78);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
-  color: var(--text);
-  opacity: 0;
-  transform: translateY(-50%);
-  transition: opacity 0.15s ease, background-color 0.15s ease;
-  pointer-events: none;
-}
-
-.hub__arrow--back {
-  left: 4px;
-}
-
-.hub__arrow--forward {
-  right: 4px;
-}
-
-.hub__viewport:hover .hub__arrow,
-.hub__viewport:focus-within .hub__arrow {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.hub__arrow:hover:not(:disabled) {
-  background: rgba(24, 27, 30, 0.92);
-}
-
-.hub__arrow:disabled {
-  opacity: 0.15;
-  pointer-events: none;
-}
 
 .hub__track {
     grid-auto-columns: 196px;

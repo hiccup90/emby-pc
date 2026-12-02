@@ -14,6 +14,7 @@ import {
 } from "../emby/format";
 import { isPlayableItemType } from "../emby/library";
 import { useItemActions } from "./ItemActions";
+import { artworkFor } from "../emby/artwork";
 import { Icon, MediaArtwork, ProgressBar } from "./shared";
 
 /** Context-menu key or Shift+F10 opens the same menu as a right click. */
@@ -85,7 +86,7 @@ export function PosterCard({
             // Match Emby's own thumbnail view: use the 16:9 Thumb when the
             // server has one, otherwise its 16:9 Backdrop. A poster is 2:3 and
             // must never be cropped into this card.
-            src={landscape ? item.thumbUrl ?? item.backdropUrl : item.posterUrl}
+            src={landscape ? artworkFor(item, "landscape") : item.posterUrl}
             alt=""
             title={item.name}
             fallbackLabel="无图"
@@ -180,7 +181,7 @@ export function ContinueCard({
         aria-pressed={selecting ? selected : undefined}
       >
         <span className="continue-card__frame">
-          <MediaArtwork src={item.backdropUrl ?? item.thumbUrl ?? item.posterUrl} alt="" title={title} loading="lazy" />
+          <MediaArtwork src={artworkFor(item)} alt="" title={title} loading="lazy" />
           <ProgressBar value={progress} className="continue-card__progress" />
           {selecting && (
             <span className="continue-card__select" aria-hidden="true">

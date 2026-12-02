@@ -67,6 +67,14 @@ export interface EmbyItem {
   runTimeTicks: number | null;
   imageTags: Record<string, string>;
   backdropImageTags: string[];
+  /**
+   * Absolute image URLs, built by the Rust layer once per response. Absent when
+   * the server has no such image (or on older backends).
+   */
+  posterUrl?: string | null;
+  thumbUrl?: string | null;
+  backdropUrl?: string | null;
+  parentBackdropUrl?: string | null;
   /** Series/season backdrop inherited by an episode (`ParentBackdrop*`). */
   parentBackdropItemId?: string | null;
   parentBackdropImageTags?: string[];
@@ -107,6 +115,8 @@ export interface EmbyPerson {
   /** "Actor", "Director", "Writer", "GuestStar", ... */
   kind: string | null;
   primaryImageTag: string | null;
+  /** Absolute photo URL filled with the item response (240 px wide). */
+  imageUrl?: string | null;
 }
 
 export interface EmbyMediaStream {

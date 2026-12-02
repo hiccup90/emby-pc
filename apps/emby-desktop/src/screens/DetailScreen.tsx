@@ -4,10 +4,10 @@ import type { EmbyItem, EmbyMediaStream, EmbyPerson, EmbyPlaybackTarget, EmbySes
 import type { PlaybackMeta } from "../player/contract";
 import { findTrackIndexByChoice, readTrackPreference, writeTrackPreference } from "../player/trackPreference";
 import type { TrackChoice, TrackPreference } from "../player/trackPreference";
-import type { EmbyLibraryItem } from "../emby/useEmby";
+import type { EmbyLibraryItem, UserDataPatch } from "../emby/useEmby";
 import { useEmbyDetail, useEmbyEpisodes, useEmbySimilar, usePlaybackLauncher } from "../emby/useEmby";
 import { useAsyncResource } from "../emby/useAsyncResource";
-import { safeImageUrl } from "../emby/artwork";
+import { artworkFor, artworkUrl } from "../emby/artwork";
 import { describeEmbyError, embyItem, embySetFavorite, embySetPlayed } from "../emby/client";
 import {
   audioStreamSummary,
@@ -52,6 +52,10 @@ interface DetailScreenProps {
   onOpenItem: (item: EmbyLibraryItem) => void;
   /** A cast member: open their filmography. */
   onOpenPerson?: (person: EmbyPerson) => void;
+  /** Session watched/favorite patches; the same map the library hook owns. */
+  userData?: Record<string, UserDataPatch>;
+  /** Records a watched/favorite change for every screen to read. */
+  onUserData?: (itemId: string, patch: UserDataPatch) => void;
 }
 
 const CREW_ORDER = ["Director", "Writer", "Producer", "Composer"];
@@ -497,9 +501,8 @@ function EpisodeStill({ episode, progress }: { episode: EmbyLibraryItem; progres
     if (!node) return undefined;
     let disposed = false;
     const load = () => {
-      void safeImageUrl(episode, imageType, 320).then((url) => {
-        if (!disposed) setSrc(url);
-      });
+      const url = artworkUrl(episode, imageType);
+      if (!disposed) setSrc(url);
     };
     if (typeof IntersectionObserver === "undefined") {
       load();
@@ -734,18 +737,26 @@ export default function DetailScreen({
   onPlay,
   onOpenItem,
   onOpenPerson,
+  userData = {},
+  onUserData,
 }: DetailScreenProps) {
   const detail = useEmbyDetail(itemId, seed, desktop && Boolean(session));
   const playback = usePlaybackLauncher();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [pendingEpisodeId, setPendingEpisodeId] = useState<string | null>(null);
-  const [watchedOverride, setWatchedOverride] = useState<boolean | null>(null);
   const [pendingAction, setPendingAction] = useState<"played" | "favorite" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const item = detail.item;
-  const effectiveWatched = watchedOverride ?? item?.userData.played ?? false;
-  const favoriteState = item?.userData.favorite === true;
+  // Watched/favorite come from the shared session map: the detail page, the
+  // library grid and the home rows all read the same value.
+  const itemPatch = item ? userData[item.id] : undefined;
+  const effectiveWatched = item
+    ? itemPatch?.played ?? item.userData.played
+    : false;
+  const favoriteState = item
+    ? itemPatch?.favorite ?? item.userData.favorite === true
+    : false;
   const isSeries = item?.type === "Series";
   const episodes = useEmbyEpisodes(isSeries ? item.id : null, desktop && Boolean(session));
   /**
@@ -798,7 +809,6 @@ export default function DetailScreen({
 
   // Local toggles belong to one detail item; drop them when the page changes.
   useEffect(() => {
-    setWatchedOverride(null);
     setPendingAction(null);
     setActionError(null);
   }, [itemId]);
@@ -828,9 +838,9 @@ export default function DetailScreen({
 
   const toggleEpisodeWatched = async (episode: EmbyLibraryItem, played: boolean) => {
     await embySetPlayed(episode.id, played);
+    onUserData?.(episode.id, { played });
     // The series' aggregate progress, the header count and the next-up target
     // all derive from these two reads.
-    setWatchedOverride(null);
     episodes.reload();
     detail.reload();
   };
@@ -905,7 +915,7 @@ export default function DetailScreen({
     setActionError(null);
     try {
       await embySetPlayed(item.id, next);
-      setWatchedOverride(next);
+      onUserData?.(item.id, { played: next });
       // A Series toggle marks the whole season on the server, so the episode
       // rows, the season tab counts and the "continue playing" target are all
       // stale too: re-read both.
@@ -925,8 +935,7 @@ export default function DetailScreen({
     setActionError(null);
     try {
       await embySetFavorite(item.id, next);
-      // Re-read the item so the button reflects the server's UserData.Favorite.
-      detail.reload();
+      onUserData?.(item.id, { favorite: next });
     } catch (reason) {
       setActionError(describeEmbyError(reason, "更新收藏状态失败，请稍后重试。"));
     } finally {
@@ -945,7 +954,7 @@ export default function DetailScreen({
       <section className="detail-cinema" aria-labelledby="detail-title" aria-busy={detail.loading}>
         <MediaArtwork
           className="detail-cinema__art"
-          src={item.backdropUrl ?? item.thumbUrl ?? item.posterUrl}
+          src={artworkFor(item)}
           alt=""
           title={displayTitle}
           loading="eager"

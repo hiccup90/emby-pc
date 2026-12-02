@@ -14,8 +14,17 @@ export type LibraryCollectionType =
   | "tvshows"
   | "homevideos"
   | "music"
+  | "books"
+  | "mixed"
   | "unknown";
 
+/**
+ * Normalise Emby's `CollectionType` once, here.
+ *
+ * Emby uses a missing/empty type for a mixed-content library and `books` for
+ * audiobooks; both used to be re-parsed (with the same trim/lowercase dance) in
+ * the settings page, the sidebar and the library hook.
+ */
 export function collectionTypeOf(
   view: Pick<EmbyView, "collectionType"> | null | undefined,
 ): LibraryCollectionType {
@@ -25,10 +34,21 @@ export function collectionTypeOf(
     case "tvshows":
     case "homevideos":
     case "music":
+    case "books":
       return value;
+    case undefined:
+    case "":
+      return "mixed";
     default:
       return "unknown";
   }
+}
+
+/** Only the mixed-content library can be narrowed by item type. */
+export function viewSupportsTypeFilter(
+  view: Pick<EmbyView, "collectionType"> | null | undefined,
+): boolean {
+  return collectionTypeOf(view) === "mixed";
 }
 
 function includeItemTypesForCollectionType(

@@ -267,9 +267,13 @@ const CJK_TEXT = /[\u4e00-\u9fff]/;
 
 /**
  * Split one error line into the sentence a person reads and the raw backend
- * text behind it. Backend messages embed the request URL ("Emby 服务器出错
- * （HTTP 500）：http://emby.home:8096/..."), which is both an internal address
- * and unreadable; the URL only survives inside the folded "详情" line.
+ * text behind it.
+ *
+ * The backend classifies errors (`reason`) and keeps the redacted request URL
+ * inside messages that describe an HTTP status ("Emby 服务器出错（HTTP 500）：
+ * http://emby.home:8096/..."). That URL is the only diagnostic a user can pass
+ * on, so it stays available behind the folded "详情" line instead of being
+ * shown inline. This split lives here, once, for every ErrorNotice.
  */
 function splitErrorText(message: string): { text: string; detail: string | null } {
   if (!URL_IN_TEXT.test(message)) {

@@ -20,6 +20,77 @@ use tauri::{Manager, State};
 use crate::settings::{AppSettings, SettingsStore, VideoQuality};
 use crate::video_window::VideoHost;
 
+/// Why a player command failed. The UI branches on this, never on the message:
+/// the backend already knows which layer failed (host, libmpv, worker, input).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlayerErrorReason {
+    /// No Win32 video host on this platform/build.
+    Unavailable,
+    /// libmpv could not be loaded, or the loaded one is unusable.
+    Library,
+    /// The application is shutting down and cannot serve the command.
+    ShuttingDown,
+    /// A command that needs an open stream found no mpv session/worker.
+    NotStarted,
+    /// The worker died between the session lookup and the send.
+    WorkerGone,
+    /// The worker did not confirm within the bounded wait.
+    Timeout,
+    /// Caller input is unusable (empty url, bad position, unknown track kind).
+    InvalidInput,
+    /// Anything else; `message` keeps the backend detail.
+    Internal,
+}
+
+/// Structured failure for every player command, mirroring `EmbyCommandError`:
+/// `reason` is the contract, `message` is diagnostic detail for the folded
+/// "详情" line, not a sentence to show as-is.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerCommandError {
+    pub reason: PlayerErrorReason,
+    pub message: String,
+}
+
+impl PlayerCommandError {
+    pub fn new(reason: PlayerErrorReason, message: impl Into<String>) -> Self {
+        Self {
+            reason,
+            message: message.into(),
+        }
+    }
+
+    /// Wrap the backend detail with the layer that produced it.
+    fn from_mpv(context: &str, error: emby_mpv::MpvError) -> Self {
+        use emby_mpv::MpvError;
+        let reason = match &error {
+            MpvError::Unsupported(_) => PlayerErrorReason::Unavailable,
+            MpvError::DllNotFound { .. }
+            | MpvError::MissingSymbol { .. }
+            | MpvError::IncompatibleApi { .. }
+            | MpvError::NullHandle => PlayerErrorReason::Library,
+            MpvError::NotStarted => PlayerErrorReason::NotStarted,
+            MpvError::Api { .. } | MpvError::InteriorNul { .. } | MpvError::ThreadSpawn(_) => {
+                PlayerErrorReason::Internal
+            }
+        };
+        Self::new(reason, format!("{context}: {error}"))
+    }
+}
+
+impl std::fmt::Display for PlayerCommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PlayerCommandError {}
+
+fn player_error(reason: PlayerErrorReason, message: impl Into<String>) -> PlayerCommandError {
+    PlayerCommandError::new(reason, message)
+}
+
 /// `player_open` waits at most this long for the worker's loading snapshot.
 const OPEN_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 /// `player_stats` waits at most this long for the mpv worker. The info panel
@@ -231,16 +302,22 @@ impl PlayerService {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn spawn_session(&self, key: SessionKey) -> Result<PlayerSession, String> {
+    fn spawn_session(&self, key: SessionKey) -> Result<PlayerSession, PlayerCommandError> {
         let host = self
             .host
             .as_ref()
             .ok_or_else(|| {
-                "player_open: native video host is unavailable (Windows-only embedding)".to_string()
+                player_error(
+                    PlayerErrorReason::Unavailable,
+                    "player_open: native video host is unavailable (Windows-only embedding)",
+                )
             })?;
         // DLL errors must be synchronous so `player_open` can show them.
-        let library = MpvLibrary::load().map_err(|err| err.to_string())?;
-        library.check_api_version().map_err(|err| err.to_string())?;
+        let library =
+            MpvLibrary::load().map_err(|err| PlayerCommandError::from_mpv("player_open", err))?;
+        library
+            .check_api_version()
+            .map_err(|err| PlayerCommandError::from_mpv("player_open", err))?;
         let desired = *self.lock_desired();
         eprintln!("[player] creating mpv session (quality={:?})", key.quality);
         let config = SessionConfig {
@@ -252,7 +329,7 @@ impl PlayerService {
             muted: desired.muted,
         };
         let session = PlayerSession::spawn(library, config, Arc::clone(&self.hub))
-            .map_err(|err| format!("player_open: {err}"))?;
+            .map_err(|err| PlayerCommandError::from_mpv("player_open", err))?;
         *self.lock_session_key() = Some(key);
         Ok(session)
     }
@@ -291,13 +368,19 @@ impl PlayerService {
 
     // ---- commands -----------------------------------------------------------
 
-    pub fn open(&self, request: OpenRequest) -> Result<PlayerSnapshot, String> {
+    pub fn open(&self, request: OpenRequest) -> Result<PlayerSnapshot, PlayerCommandError> {
         if self.shutdown_started.load(Ordering::SeqCst) {
-            return Err("player_open: the application is shutting down".to_string());
+            return Err(player_error(
+                PlayerErrorReason::ShuttingDown,
+                "player_open: the application is shutting down",
+            ));
         }
         let url = request.url.trim().to_string();
         if url.is_empty() {
-            return Err("player_open: empty url".to_string());
+            return Err(player_error(
+                PlayerErrorReason::InvalidInput,
+                "player_open: empty url",
+            ));
         }
         let start_seconds = request.start_seconds.filter(|s| s.is_finite() && *s > 0.0);
         // Read settings before taking the session lock so a slow disk cannot
@@ -314,7 +397,10 @@ impl PlayerService {
             // between the flag check above and here, and must not be raced by a
             // freshly spawned worker targeting a destroyed host window.
             if self.shutdown_started.load(Ordering::SeqCst) {
-                return Err("player_open: the application is shutting down".to_string());
+                return Err(player_error(
+                PlayerErrorReason::ShuttingDown,
+                "player_open: the application is shutting down",
+            ));
             }
             // mpv options are fixed before `mpv_initialize()`, so a request that
             // needs different ones can only be served by a new session. The
@@ -357,8 +443,9 @@ impl PlayerService {
                 eprintln!("[player] open: mpv thread is gone ({err}); dropping the session");
                 *session = None;
                 *self.lock_session_key() = None;
-                return Err(format!(
-                    "player_open: mpv worker is not running ({err}); retry the open"
+                return Err(player_error(
+                    PlayerErrorReason::WorkerGone,
+                    format!("player_open: mpv worker is not running ({err}); retry the open"),
                 ));
             }
             reply_rx
@@ -392,13 +479,16 @@ impl PlayerService {
                     }
                 }
                 eprintln!("[player] open: no snapshot reply within {OPEN_REPLY_TIMEOUT:?}: {err}");
-                Err(format!(
-                    "player_open: mpv did not confirm the stream within {} s ({}); retry the open",
-                    OPEN_REPLY_TIMEOUT.as_secs(),
-                    match err {
-                        std::sync::mpsc::RecvTimeoutError::Timeout => "worker is busy",
-                        std::sync::mpsc::RecvTimeoutError::Disconnected => "worker is gone",
-                    }
+                Err(player_error(
+                    PlayerErrorReason::Timeout,
+                    format!(
+                        "player_open: mpv did not confirm the stream within {} s ({}); retry the open",
+                        OPEN_REPLY_TIMEOUT.as_secs(),
+                        match err {
+                            std::sync::mpsc::RecvTimeoutError::Timeout => "worker is busy",
+                            std::sync::mpsc::RecvTimeoutError::Disconnected => "worker is gone",
+                        }
+                    ),
                 ))
             }
         }
@@ -406,12 +496,17 @@ impl PlayerService {
 
     /// Play/pause. Unlike the "remember for later" preferences below, this only
     /// makes sense with a loaded stream, so it reports when there is none.
-    pub fn set_paused(&self, paused: bool) -> Result<(), String> {
+    pub fn set_paused(&self, paused: bool) -> Result<(), PlayerCommandError> {
         let session = self.lock_session();
         match session.as_ref() {
             Some(active) => active
                 .send(PlayerCommand::SetPaused(paused))
-                .map_err(|err| format!("player_set_paused: mpv worker is not running ({err})"))
+                .map_err(|err| {
+                    player_error(
+                        PlayerErrorReason::WorkerGone,
+                        format!("player_set_paused: mpv worker is not running ({err})"),
+                    )
+                })
                 .map(|()| {
                     eprintln!("[player] set_paused({paused}) dispatched to mpv");
                 }),
@@ -419,9 +514,12 @@ impl PlayerService {
         }
     }
 
-    pub fn seek(&self, seconds: f64, exact: Option<bool>) -> Result<(), String> {
+    pub fn seek(&self, seconds: f64, exact: Option<bool>) -> Result<(), PlayerCommandError> {
         if !seconds.is_finite() {
-            return Err(format!("player_seek: invalid position {seconds}"));
+            return Err(player_error(
+                PlayerErrorReason::InvalidInput,
+                format!("player_seek: invalid position {seconds}"),
+            ));
         }
         self.dispatch(
             "player_seek",
@@ -432,7 +530,7 @@ impl PlayerService {
         )
     }
 
-    pub fn set_volume(&self, volume: f64) -> Result<(), String> {
+    pub fn set_volume(&self, volume: f64) -> Result<(), PlayerCommandError> {
         let volume = if volume.is_finite() {
             volume.clamp(0.0, 100.0)
         } else {
@@ -443,7 +541,7 @@ impl PlayerService {
         match session.as_ref() {
             Some(active) => active
                 .send(PlayerCommand::SetVolume(volume))
-                .map_err(|err| err.to_string()),
+                .map_err(|err| player_error(PlayerErrorReason::WorkerGone, err.to_string())),
             None => {
                 // No mpv yet: remember it and reflect it in the snapshot.
                 self.hub.update(|snapshot| snapshot.volume = volume);
@@ -452,13 +550,13 @@ impl PlayerService {
         }
     }
 
-    pub fn set_muted(&self, muted: bool) -> Result<(), String> {
+    pub fn set_muted(&self, muted: bool) -> Result<(), PlayerCommandError> {
         self.lock_desired().muted = muted;
         let session = self.lock_session();
         match session.as_ref() {
             Some(active) => active
                 .send(PlayerCommand::SetMuted(muted))
-                .map_err(|err| err.to_string()),
+                .map_err(|err| player_error(PlayerErrorReason::WorkerGone, err.to_string())),
             None => {
                 self.hub.update(|snapshot| snapshot.muted = muted);
                 Ok(())
@@ -466,16 +564,19 @@ impl PlayerService {
         }
     }
 
-    pub fn set_track(&self, kind: &str, id: i64) -> Result<(), String> {
+    pub fn set_track(&self, kind: &str, id: i64) -> Result<(), PlayerCommandError> {
         let Some(kind) = TrackKind::parse(kind) else {
-            return Err(format!(
-                "player_set_track: unknown track kind {kind:?} (expected \"audio\" or \"subtitle\")"
+            return Err(player_error(
+                PlayerErrorReason::InvalidInput,
+                format!(
+                    "player_set_track: unknown track kind {kind:?} (expected \"audio\" or \"subtitle\")"
+                ),
             ));
         };
         self.dispatch("player_set_track", PlayerCommand::SetTrack { kind, id })
     }
 
-    pub fn stop(&self) -> Result<(), String> {
+    pub fn stop(&self) -> Result<(), PlayerCommandError> {
         // The UI leaves the player page with `player_stop` (+ a hidden
         // `video_sync`), so the native window must go away even if the worker
         // is already gone or never started.
@@ -502,7 +603,7 @@ impl PlayerService {
     /// seek) behind the info panel's poll, which is what made the bar feel
     /// stuck while the panel was open. `Command::Stats` only needs the channel
     /// sender, so the lock is only held long enough to clone it.
-    pub fn stats(&self) -> Result<PlayerStats, String> {
+    pub fn stats(&self) -> Result<PlayerStats, PlayerCommandError> {
         let sender = {
             let session = self.lock_session();
             match session.as_ref() {
@@ -513,12 +614,22 @@ impl PlayerService {
         let (tx, rx) = std::sync::mpsc::channel();
         sender
             .send(PlayerCommand::Stats(tx))
-            .map_err(|err| format!("player_stats: mpv worker is not running ({err})"))?;
+            .map_err(|err| {
+                player_error(
+                    PlayerErrorReason::WorkerGone,
+                    format!("player_stats: mpv worker is not running ({err})"),
+                )
+            })?;
         rx.recv_timeout(STATS_TIMEOUT)
-            .map_err(|err| format!("player_stats: mpv did not answer within {STATS_TIMEOUT:?} ({err})"))
+            .map_err(|err| {
+            player_error(
+                PlayerErrorReason::Timeout,
+                format!("player_stats: mpv did not answer within {STATS_TIMEOUT:?} ({err})"),
+            )
+        })
     }
 
-    pub fn subscribe(&self, channel: Channel<PlayerSnapshot>) -> Result<(), String> {
+    pub fn subscribe(&self, channel: Channel<PlayerSnapshot>) -> Result<(), PlayerCommandError> {
         // Subscribing is idempotent by design: the UI re-subscribes on every
         // visit to the player page and there is no unsubscribe command, so the
         // newest channel replaces all previous ones (and receives the current
@@ -527,7 +638,7 @@ impl PlayerService {
         Ok(())
     }
 
-    pub fn video_sync(&self, request: VideoSync) -> Result<(), String> {
+    pub fn video_sync(&self, request: VideoSync) -> Result<(), PlayerCommandError> {
         match &self.host {
             Some(host) => {
                 // `false` only means "stale seq" or "window destroyed"; not an
@@ -537,7 +648,10 @@ impl PlayerService {
                 }
                 Ok(())
             }
-            None => Err("video_sync: native video host is unavailable on this platform".to_string()),
+            None => Err(player_error(
+                PlayerErrorReason::Unavailable,
+                "video_sync: native video host is unavailable on this platform",
+            )),
         }
     }
 
@@ -562,8 +676,13 @@ impl PlayerService {
         &self,
         app: &tauri::AppHandle,
         window: &tauri::WebviewWindow,
-    ) -> Result<bool, String> {
-        let was_fullscreen = window.is_fullscreen().map_err(|err| err.to_string())?;
+    ) -> Result<bool, PlayerCommandError> {
+        let was_fullscreen = window.is_fullscreen().map_err(|err| {
+            player_error(
+                PlayerErrorReason::Internal,
+                format!("player_toggle_fullscreen: {err}"),
+            )
+        })?;
         let next = !was_fullscreen;
 
         crate::overlay::suspend(app);
@@ -583,7 +702,10 @@ impl PlayerService {
             // keeps playing.
             self.resync_video();
             crate::overlay::resume(app);
-            return Err(err.to_string());
+            return Err(player_error(
+                PlayerErrorReason::Internal,
+                format!("player_toggle_fullscreen: {err}"),
+            ));
         }
         eprintln!("[player] fullscreen -> {next}");
         Ok(next)
@@ -662,20 +784,28 @@ impl PlayerService {
     ///
     /// Volume/mute deliberately do *not* go through here: they are preferences
     /// that outlive a session (see `set_volume`/`set_muted`).
-    fn dispatch(&self, command_name: &str, command: PlayerCommand) -> Result<(), String> {
+    fn dispatch(&self, command_name: &str, command: PlayerCommand) -> Result<(), PlayerCommandError> {
         let session = self.lock_session();
         match session.as_ref() {
             Some(active) => active
                 .send(command)
-                .map_err(|err| format!("{command_name}: mpv worker is not running ({err})")),
+                .map_err(|err| {
+                    player_error(
+                        PlayerErrorReason::WorkerGone,
+                        format!("{command_name}: mpv worker is not running ({err})"),
+                    )
+                }),
             None => Err(no_session_error(command_name)),
         }
     }
 }
 
 /// One wording for "this command needs an open stream".
-fn no_session_error(command_name: &str) -> String {
-    format!("{command_name}: no active mpv session (open a stream first)")
+fn no_session_error(command_name: &str) -> PlayerCommandError {
+    player_error(
+        PlayerErrorReason::NotStarted,
+        format!("{command_name}: no active mpv session (open a stream first)"),
+    )
 }
 
 /// The libmpv file log is off unless `EMBY_MPV_LOG` is truthy at startup:
@@ -708,7 +838,7 @@ pub fn video_sync(
     app: tauri::AppHandle,
     req: VideoSync,
     state: State<'_, PlayerService>,
-) -> Result<(), String> {
+) -> Result<(), PlayerCommandError> {
     // The host owns mpv's embedding; the overlay mirrors the same rectangle so
     // the transparent controls window can follow it. Feed the overlay even if
     // the host reports a stale seq / missing platform support: it has its own
@@ -724,12 +854,12 @@ pub fn video_sync(
 pub fn player_open(
     req: OpenRequest,
     state: State<'_, PlayerService>,
-) -> Result<PlayerSnapshot, String> {
+) -> Result<PlayerSnapshot, PlayerCommandError> {
     state.open(req)
 }
 
 #[tauri::command]
-pub fn player_set_paused(paused: bool, state: State<'_, PlayerService>) -> Result<(), String> {
+pub fn player_set_paused(paused: bool, state: State<'_, PlayerService>) -> Result<(), PlayerCommandError> {
     state.set_paused(paused)
 }
 
@@ -738,17 +868,17 @@ pub fn player_seek(
     seconds: f64,
     exact: Option<bool>,
     state: State<'_, PlayerService>,
-) -> Result<(), String> {
+) -> Result<(), PlayerCommandError> {
     state.seek(seconds, exact)
 }
 
 #[tauri::command]
-pub fn player_set_volume(volume: f64, state: State<'_, PlayerService>) -> Result<(), String> {
+pub fn player_set_volume(volume: f64, state: State<'_, PlayerService>) -> Result<(), PlayerCommandError> {
     state.set_volume(volume)
 }
 
 #[tauri::command]
-pub fn player_set_muted(muted: bool, state: State<'_, PlayerService>) -> Result<(), String> {
+pub fn player_set_muted(muted: bool, state: State<'_, PlayerService>) -> Result<(), PlayerCommandError> {
     state.set_muted(muted)
 }
 
@@ -757,12 +887,12 @@ pub fn player_set_track(
     kind: String,
     id: i64,
     state: State<'_, PlayerService>,
-) -> Result<(), String> {
+) -> Result<(), PlayerCommandError> {
     state.set_track(&kind, id)
 }
 
 #[tauri::command]
-pub fn player_stop(state: State<'_, PlayerService>) -> Result<(), String> {
+pub fn player_stop(state: State<'_, PlayerService>) -> Result<(), PlayerCommandError> {
     state.stop()
 }
 
@@ -770,7 +900,7 @@ pub fn player_stop(state: State<'_, PlayerService>) -> Result<(), String> {
 // paid on the main thread, which is shared with the webview and every window
 // message (same reasoning as `player_open`).
 #[tauri::command(async)]
-pub fn player_stats(state: State<'_, PlayerService>) -> Result<PlayerStats, String> {
+pub fn player_stats(state: State<'_, PlayerService>) -> Result<PlayerStats, PlayerCommandError> {
     state.stats()
 }
 
@@ -779,7 +909,7 @@ pub fn player_toggle_fullscreen(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     state: State<'_, PlayerService>,
-) -> Result<bool, String> {
+) -> Result<bool, PlayerCommandError> {
     state.toggle_fullscreen(&app, &window)
 }
 
@@ -787,7 +917,7 @@ pub fn player_toggle_fullscreen(
 pub fn player_subscribe(
     on_event: Channel<PlayerSnapshot>,
     state: State<'_, PlayerService>,
-) -> Result<(), String> {
+) -> Result<(), PlayerCommandError> {
     state.subscribe(on_event)
 }
 
@@ -799,7 +929,7 @@ pub fn player_subscribe(
 /// another app, and hiding the class cursor then makes the pointer disappear
 /// over the inactive player window.
 #[tauri::command]
-pub fn player_set_cursor_hidden(app: tauri::AppHandle, hidden: bool) -> Result<(), String> {
+pub fn player_set_cursor_hidden(app: tauri::AppHandle, hidden: bool) -> Result<(), PlayerCommandError> {
     app.clone()
         .run_on_main_thread(move || {
             #[cfg(windows)]
@@ -812,5 +942,46 @@ pub fn player_set_cursor_hidden(app: tauri::AppHandle, hidden: bool) -> Result<(
                 service.set_cursor_hidden(hidden);
             }
         })
-        .map_err(|err| format!("player_set_cursor_hidden: {err}"))
+        .map_err(|err| {
+            player_error(
+                PlayerErrorReason::Internal,
+                format!("player_set_cursor_hidden: {err}"),
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use emby_mpv::{DllAttempt, MpvError};
+
+    #[test]
+    fn player_command_error_wire_shape() {
+        let error = player_error(PlayerErrorReason::NotStarted, "player_seek: no session");
+        let json = serde_json::to_value(&error).expect("serializes");
+        assert_eq!(json["reason"], "notStarted");
+        assert_eq!(json["message"], "player_seek: no session");
+    }
+
+    #[test]
+    fn mpv_errors_map_to_the_matching_reason() {
+        let dll = MpvError::DllNotFound {
+            attempts: vec![DllAttempt {
+                path: PathBuf::from("libmpv-2.dll"),
+                error: "missing".to_string(),
+            }],
+        };
+        assert_eq!(
+            PlayerCommandError::from_mpv("player_open", dll).reason,
+            PlayerErrorReason::Library
+        );
+        assert_eq!(
+            PlayerCommandError::from_mpv("player_open", MpvError::NotStarted).reason,
+            PlayerErrorReason::NotStarted
+        );
+        assert_eq!(
+            PlayerCommandError::from_mpv("player_open", MpvError::Unsupported("linux".into())).reason,
+            PlayerErrorReason::Unavailable
+        );
+    }
 }

@@ -17,7 +17,14 @@
 - Tauri 2 负责窗口、IPC 和生命周期；React 负责界面与播放控件；`src-tauri/crates/emby-mpv` 负责动态加载 `libmpv-2.dll` 并管理 mpv 实例。
 - libmpv 通过 `--wid` 嵌入主窗口内的 Win32 子窗口 `EmbyVideoHost`；前端通过 `video_sync` 同步视频区域的坐标、尺寸和 DPI。
 - Tauri 命令包括 `video_sync`、`player_open`、`player_set_paused`、`player_seek`、`player_set_volume`、`player_set_muted`、`player_set_track`、`player_stop`、`player_snapshot`、`player_toggle_fullscreen`、`player_subscribe`；播放状态快照通过 Tauri Channel 推送。
-- Emby 能力由 `src-tauri/crates/emby-api` 提供：登录、会话持久化、视图与条目查询、`PlaybackInfo`、进度上报和图片 URL。`src-tauri/src/emby.rs` 暴露同名 Tauri 命令 `emby_login`、`emby_logout`、`emby_session`、`emby_views`、`emby_items`、`emby_item`、`emby_playback_target`、`emby_report_playback`、`emby_image_url`。access token 不作为命令返回值下发前端，应用自己的日志也不写它；播放和图片 URL 仍通过 `api_key` 查询参数携带它，因此 libmpv 文件日志默认关闭（见“如何测试播放”末尾）。
+- Emby 能力由 `src-tauri/crates/emby-api` 提供：登录、会话持久化、视图与条目查询、`PlaybackInfo`、进度上报和图片 URL。`src-tauri/src/emby.rs` 暴露 Tauri 命令：
+  - 会话：`emby_login`、`emby_logout`、`emby_session_boot`
+  - 浏览：`emby_views`、`emby_items`、`emby_item`、`emby_resume`、`emby_similar`、`emby_person_items`
+  - 播放：`emby_playback_target`、`emby_report_playback`
+  - 修改：`emby_set_played`、`emby_set_favorite`、`emby_delete_info`、`emby_delete_items`、`emby_remote_search`、`emby_remote_search_apply`
+  - 其它：`emby_image_url`（只给没有条目数据的单张图：演员头像、播放器 logo）、`settings_get`/`settings_set`
+
+  条目查询的响应已带 `posterUrl` / `thumbUrl` / `backdropUrl` / `parentBackdropUrl`（演员带 `imageUrl`），URL 由 Rust 一次生成，前端不再逐张请求。access token 不作为命令返回值下发前端，应用自己的日志也不写它；播放和图片 URL 仍通过 `api_key` 查询参数携带它，因此 libmpv 文件日志默认关闭（见“如何测试播放”末尾）。
 - HWND 层叠和控制条窗口已在 Windows 实机上正常工作（见“当前实现状态”里的验证范围）；多显示器、不同 DPI 缩放下的行为仍需实机确认，不应把当前原型结构当作最终定案。
 
 ## 当前实现状态
@@ -28,9 +35,9 @@
 - 界面位于 `src/screens/`（登录、影库、详情）并由 `src/emby/` 调用 Tauri 命令：登录页提交服务器地址、用户名和密码；影库展示服务器返回的视图、条目和“继续观看”；详情页的播放按钮调用 `emby_playback_target`，拿到直链后交给播放页。
 - 播放中每 10 秒上报一次进度；暂停/继续、seek、播放结束和离开播放页也会上报。登出会删除本地会话并要求重新登录。
 - 会话持久化在 Tauri `app_config_dir()` 下的 `session.json`。服务器地址会归一化：没有 scheme 时补 `http://`，并去掉尾部 `/`。Windows 上用当前用户 DPAPI 加密整个 JSON；非 Windows 构建为明文。收到 401 才清除会话；403 视为 token 有效但权限不足；启动 probe 遇 404 保留 session，只退出登录，避免代理路径或服务器变更误删凭据。
-- 播放 URL 使用 Emby 的 `api_key` 查询参数鉴权，因此不向 mpv 注入 header；图片 URL 也经 `emby_image_url` 返回带 `api_key` 的绝对地址。
+- 播放 URL 使用 Emby 的 `api_key` 查询参数鉴权，因此不向 mpv 注入 header；图片 URL 同样带 `api_key`，但由条目响应一次带出（见上），不再按图调用。
 - 验证范围：
-  - Windows CI（见下文）每次运行 `cargo test --workspace`、`tauri build --no-bundle`（`beforeBuildCommand` 会跑 `tsc -b` 和 `vite build`）。前端没有自动化测试。早期曾用 Playwright + Tauri IPC mock 手动走通“登录 → 影库 → 详情 → 播放 → 上报 → 登出”，脚本没有入库。
+  - Windows CI（见下文）每次运行 `cargo test --workspace`、`tauri build --no-bundle`（`beforeBuildCommand` 会跑 `tsc -b` 和 `vite build`）。前端没有自动化测试；界面靠 `pnpm dev:mock` 在浏览器里手动走查。
   - 2026-11-09 在 Windows 实机连真实 Emby 服务器走过一轮验收清单，发现 4 个问题：点视频不激活窗口、双击视频不切全屏、展开音轨/字幕菜单闪屏、控制条显示时窗口边角无法缩放。均已在 `5f2bebe` 修复并复测通过。
 
 ## 如何测试播放
@@ -85,7 +92,15 @@ pnpm tauri dev
 ```
 
 - `pnpm dev` 只启动 Vite，浏览器中为 UI 预览，播放命令不会发送，控件仅更新本地假状态。
-- `pnpm dev:mock` 在浏览器里模拟 Tauri IPC（`src/dev/mockTauri.ts`），用一个虚构的 Emby 影库跑完整主窗口：登录、影库、详情、播放页都能点。URL 参数可切换场景：`?session=none`（登录页，密码填 `wrong` 会失败）、`?state=loading|error|empty`、`?resume=none`、`?posters=none`。这个模块只在 `--mode mock` 下加载，正式构建不包含。
+- `pnpm dev:mock` 在浏览器里模拟 Tauri IPC（`src/dev/mockTauri.ts`），用一个虚构的 Emby 影库跑完整主窗口：登录、影库、详情、播放页都能点。URL 参数（文件头部也有同一份列表）：
+  - `?session=none` 登录页（密码 `wrong` 会失败）、`?session=expire` 播放中掉 token
+  - `?boot=unreachable|storage_error|token_rejected` 启动失败态
+  - `?state=loading|error|empty` 媒体库请求挂起 / 失败 / 为空
+  - `?resume=none` 无继续观看、`?posters=none` 无图
+  - `?home=loading|error` 首页行级挂起 / 失败、`?settings=slow` 设置延迟、`?actions=error` 删除/识别失败
+  - `?longtitle=1` 首部剧换成 15 字中文片名（长标题排版）
+
+  这个模块只在 `--mode mock` 下加载，正式构建不包含。
 - `pnpm build` 执行 `tsc -b && vite build`。
 - `pnpm tauri dev` 需要本机 Rust/Tauri 工具链；原生视频嵌入仅在 Windows 可用。
 - 编译和 Rust 单测统一放在 Windows CI 上跑，本地 Linux 容器不装 Rust 工具链。有 Rust 环境时，可以在本地检查两个不依赖 Tauri 的 crate：

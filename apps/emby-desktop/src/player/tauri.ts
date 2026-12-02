@@ -1,6 +1,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   OpenRequest,
+  PlayerCommandError,
+  PlayerErrorReason,
   PlayerSnapshot,
   PlayerStats,
   PlayerTrack,
@@ -9,49 +11,45 @@ import type {
 
 export { hasTauriRuntime } from "../emby/client";
 
+/** One sentence per backend reason; the UI never parses the message text. */
+const PLAYER_ERROR_TEXT: Record<PlayerErrorReason, string> = {
+  unavailable: "播放器组件不可用：原生视频嵌入仅支持 Windows。",
+  library: "播放器组件缺失或无法加载，请确认 libmpv-2.dll 与程序在同一目录。",
+  shuttingDown: "应用正在退出，播放请求已取消。",
+  notStarted: "播放器尚未载入媒体。",
+  workerGone: "播放进程已停止，请重试。",
+  timeout: "播放器没有及时响应，请重试。",
+  invalidInput: "播放地址或参数无效，请重试。",
+  internal: "播放器内部错误，请重试。",
+};
+
+function asPlayerCommandError(error: unknown): PlayerCommandError | null {
+  if (typeof error !== "object" || error === null) return null;
+  const value = error as { reason?: unknown; message?: unknown };
+  if (typeof value.reason !== "string" || !(value.reason in PLAYER_ERROR_TEXT)) return null;
+  return {
+    reason: value.reason as PlayerErrorReason,
+    message: typeof value.message === "string" ? value.message : "",
+  };
+}
+
+/**
+ * One line for a rejected player command.
+ *
+ * The backend classifies every failure into `PlayerErrorReason`, so this only
+ * maps the reason; the raw message is diagnostic and never shown as-is (it is
+ * English Rust text). Errors raised before IPC (preview mode, a bad URL typed
+ * in the preview field) carry no reason and keep their own readable message.
+ */
 export function describeError(error: unknown, fallback: string): string {
-  let message = "";
-  if (typeof error === "string") {
-    message = error;
-  } else if (error instanceof Error) {
-    message = error.message;
-  } else if (typeof error === "object" && error !== null && "message" in error) {
-    const value = (error as { message?: unknown }).message;
-    if (typeof value === "string") message = value;
+  const typed = asPlayerCommandError(error);
+  if (typed) {
+    if (typed.message) console.warn(`[player] ${typed.reason}: ${typed.message}`);
+    return PLAYER_ERROR_TEXT[typed.reason] ?? fallback;
   }
-
-  message = message.trim();
-  if (!message) return fallback;
-
-  const normalized = message.toLowerCase();
-  const backendUnavailable =
-    normalized.includes("unknown command") ||
-    normalized.includes("not implemented") ||
-    (normalized.includes("command") && normalized.includes("not found")) ||
-    normalized.includes("not available");
-
-  if (normalized.includes("native video host is unavailable") || normalized.includes("windows-only")) {
-    return "播放器组件不可用：原生视频嵌入仅支持 Windows。";
-  }
-  if (normalized.includes("failed to load") || normalized.includes("cannot load") || normalized.includes("libmpv")) {
-    return `播放器组件缺失或无法加载：${message}`;
-  }
-  if (backendUnavailable) {
-    return `${fallback}：播放器后端尚未就绪（${message}）`;
-  }
-  if (normalized.includes("invalid url") || normalized.includes("failed to parse url")) {
-    return "播放地址无效，请检查 URL 后重试。";
-  }
-  if (normalized.includes("empty url")) {
-    return "请输入播放地址。";
-  }
-  if (normalized.includes("unknown track kind")) {
-    return "无法切换轨道：轨道类型无效。";
-  }
-  if (normalized.includes("not open") || normalized.includes("no media")) {
-    return "播放器尚未载入媒体。";
-  }
-  return message;
+  if (error instanceof Error && error.message.trim()) return error.message.trim();
+  if (typeof error === "string" && error.trim()) return error.trim();
+  return fallback;
 }
 
 export async function invokeVideoSync(req: VideoSync): Promise<void> {

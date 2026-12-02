@@ -1,3 +1,20 @@
+/** Why a `player_*` command failed (mirrors `PlayerErrorReason` in player.rs). */
+export type PlayerErrorReason =
+  | "unavailable"
+  | "library"
+  | "shuttingDown"
+  | "notStarted"
+  | "workerGone"
+  | "timeout"
+  | "invalidInput"
+  | "internal";
+
+/** Structured failure of one player command, `{reason, message}` on the wire. */
+export interface PlayerCommandError {
+  reason: PlayerErrorReason;
+  message: string;
+}
+
 export type PlayerStatus = "idle" | "loading" | "playing" | "paused" | "ended" | "error";
 
 export interface PlayerTrack {

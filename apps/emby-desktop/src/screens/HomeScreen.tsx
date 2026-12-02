@@ -13,7 +13,9 @@ import {
   itemYearLabel,
 } from "../emby/format";
 import { useAsyncResource } from "../emby/useAsyncResource";
-import type { EmbyLibraryItem, EmbyLoadStatus } from "../emby/useEmby";
+import { artworkFor } from "../emby/artwork";
+import { withUserData } from "../emby/useEmby";
+import type { EmbyLibraryItem, EmbyLoadStatus, UserDataPatch } from "../emby/useEmby";
 import { ContinueCard, HubRow, PosterCard } from "./cards";
 import { useItemActions } from "./ItemActions";
 import {
@@ -67,11 +69,7 @@ function HomeHero({
   const widePrimary =
     aspect != null ? aspect >= 1.2 : item.type === "Episode";
   const inherited = episode ? item.parentBackdropUrl : null;
-  const artwork =
-    inherited ??
-    item.backdropUrl ??
-    item.thumbUrl ??
-    (widePrimary ? item.posterUrl : null);
+  const artwork = inherited ?? artworkFor(item) ?? (widePrimary ? item.posterUrl : null);
   const episodeLabel = episode ? compactEpisodeLabel(item) : "";
   const title = episode && item.seriesName ? item.seriesName : item.name;
   const subtitle = episode
@@ -208,6 +206,8 @@ export interface HomeScreenProps {
   viewsError?: string | null;
   /** Retry the failed library list; the rows and the hero read again with it. */
   onRetryViews?: () => void;
+  /** Session watched/favorite patches, applied to the row items below. */
+  userData?: Record<string, UserDataPatch>;
   /** Resets each library row when the signed-in user changes. */
   userId: string;
   onOpen: (item: EmbyLibraryItem) => void;
@@ -276,10 +276,12 @@ function useGridColumns(ref: RefObject<HTMLDivElement | null>): number {
 /** One library row: fixed-size posters, as many as the window fits on one line. */
 function HomeLibraryGrid({
   items,
+  userData,
   onOpen,
   onPlay,
 }: {
   items: EmbyLibraryItem[];
+  userData: Record<string, UserDataPatch>;
   onOpen: (item: EmbyLibraryItem) => void;
   onPlay: (item: EmbyLibraryItem) => void;
 }) {
@@ -289,7 +291,13 @@ function HomeLibraryGrid({
   return (
     <div className="home-library-grid" ref={ref}>
       {items.slice(0, columns).map((item) => (
-        <PosterCard key={item.id} item={item} landscape={false} onSelect={onOpen} onPlay={onPlay} />
+        <PosterCard
+          key={item.id}
+          item={withUserData(item, userData[item.id])}
+          landscape={false}
+          onSelect={onOpen}
+          onPlay={onPlay}
+        />
       ))}
     </div>
   );
@@ -352,6 +360,7 @@ function HomeLibrarySection({
   onPlay,
   onSeeLibrary,
   onRowState,
+  userData,
 }: {
   view: EmbyView;
   userId: string;
@@ -360,6 +369,7 @@ function HomeLibrarySection({
   onPlay: (item: EmbyLibraryItem) => void;
   onSeeLibrary: (viewId: string) => void;
   onRowState: (viewId: string, state: HomeRowState) => void;
+  userData: Record<string, UserDataPatch>;
 }) {
   const resource = useAsyncResource(
     () => {
@@ -420,7 +430,7 @@ function HomeLibrarySection({
           retryLabel="重试"
         />
       ) : (
-        <HomeLibraryGrid items={items} onOpen={onOpen} onPlay={onPlay} />
+        <HomeLibraryGrid items={items} userData={userData} onOpen={onOpen} onPlay={onPlay} />
       )}
     </section>
   );
@@ -440,6 +450,7 @@ export default function HomeScreen({
   viewsStatus,
   viewsError,
   onRetryViews,
+  userData = {},
   userId,
   onOpen,
   onPlay,
@@ -523,6 +534,7 @@ export default function HomeScreen({
           onPlay={onPlay}
           onSeeLibrary={onSeeLibrary}
           onRowState={reportRowState}
+          userData={userData}
         />
       ))}
 

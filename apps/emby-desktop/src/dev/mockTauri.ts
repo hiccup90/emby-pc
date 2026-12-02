@@ -545,6 +545,30 @@ function imageUrl(req: { itemId?: string; imageType?: string }): string {
   return posterSvg(item.id, item.name, item.productionYear);
 }
 
+/**
+ * Attach the image URLs the Rust layer builds for a response; the UI reads
+ * these instead of asking for one URL per image.
+ */
+function withMockImages(item: EmbyItem): EmbyItem {
+  const url = (imageType: string, itemId = item.id) =>
+    imageUrl({ itemId, imageType }) || null;
+  return {
+    ...item,
+    posterUrl: item.imageTags.Primary ? url("Primary") : null,
+    thumbUrl: item.imageTags.Thumb ? url("Thumb") : null,
+    backdropUrl: item.backdropImageTags.length ? url("Backdrop") : null,
+    parentBackdropUrl:
+      item.parentBackdropItemId && (item.parentBackdropImageTags?.length ?? 0) > 0
+        ? url("Backdrop", item.parentBackdropItemId)
+        : null,
+    people: item.people?.map((person) => ({
+      ...person,
+      imageUrl:
+        person.id && person.primaryImageTag ? url("Primary", person.id) : null,
+    })),
+  };
+}
+
 // ---- detail data: cast, studios, ratings, streams ------------------------------
 
 const CAST_POOL: Array<[string, boolean]> = [
@@ -608,6 +632,10 @@ function buildChapters(item: EmbyItem): EmbyChapter[] {
 
 /** What `emby_item` adds over the list item: cast, studios, ratings, streams. */
 function enrich(item: EmbyItem): EmbyItem {
+  return withMockImages(enrichFields(item));
+}
+
+function enrichFields(item: EmbyItem): EmbyItem {
   if (item.type === "Video") return { ...item, mediaStreams: streamsFor(1) };
   const seed = hue(item.id, 9);
   const episode = item.type === "Episode";
@@ -785,7 +813,7 @@ function page(list: EmbyItem[], req: Record<string, unknown>): EmbyItemsPage {
   const start = typeof req.startIndex === "number" ? req.startIndex : 0;
   const limit = typeof req.limit === "number" ? req.limit : sorted.length;
   return {
-    items: sorted.slice(start, start + limit),
+    items: sorted.slice(start, start + limit).map(withMockImages),
     totalRecordCount: sorted.length,
     startIndex: start,
   };
@@ -993,7 +1021,7 @@ async function handle(cmd: string, args: Record<string, unknown>): Promise<unkno
       const limit = typeof req.limit === "number" ? req.limit : DEFAULT_RESUME_LIMIT;
       const resume = currentResume();
       return {
-        items: resume.slice(0, limit),
+        items: resume.slice(0, limit).map(withMockImages),
         totalRecordCount: resume.length,
         startIndex: 0,
       };

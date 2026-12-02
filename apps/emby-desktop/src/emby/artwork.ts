@@ -1,34 +1,41 @@
-import { embyImageUrl } from "./client";
 import type { EmbyItem, EmbyPerson } from "./contract";
 
-export type ArtworkKind = "Primary" | "Thumb" | "Backdrop" | "Logo";
+type ArtworkKind = "Primary" | "Thumb" | "Backdrop" | "Logo";
 
-type ArtworkSource = Pick<EmbyItem, "id" | "imageTags" | "backdropImageTags">;
+type ArtworkSource = Pick<EmbyItem, "posterUrl" | "thumbUrl" | "backdropUrl">;
 
-/** Resolve an Emby image URL through the Tauri bridge; null when there is no tag. */
-export async function safeImageUrl(
-  item: ArtworkSource,
-  imageType: ArtworkKind,
-  maxWidth: number,
-): Promise<string | null> {
-  const tag =
+/**
+ * The URL the backend already resolved for this item.
+ *
+ * Emby only reports image *tags*; the Rust layer turns them into absolute URLs
+ * (with the session's api_key) once per response, so the UI never has to ask
+ * for them one at a time.
+ */
+export function artworkUrl(item: ArtworkSource, imageType: ArtworkKind): string | null {
+  const url =
     imageType === "Primary"
-      ? item.imageTags.Primary
+      ? item.posterUrl
       : imageType === "Thumb"
-        ? item.imageTags.Thumb
+        ? item.thumbUrl
         : imageType === "Backdrop"
-          ? item.backdropImageTags[0]
-          : item.imageTags.Logo;
-  // No tag means the server has no such image: never ask for a URL.
-  if (!tag) return null;
+          ? item.backdropUrl
+          : null;
+  return url && url.trim() ? url : null;
+}
 
-  try {
-    const url = await embyImageUrl({ itemId: item.id, imageType, maxWidth, tag });
-    return url.trim() ? url : null;
-  } catch (reason) {
-    console.warn(`[emby] could not build ${imageType} image URL`, reason);
-    return null;
-  }
+/**
+ * The artwork for a card/hero, in the order the product fixed: a wide still
+ * first, then the 16:9 thumbnail, then the poster.
+ *
+ * `landscape` is the deliberate exception used by 16:9 cards, which prefer the
+ * Thumb (already cropped 16:9) over a Backdrop.
+ */
+export function artworkFor(
+  item: Pick<DecoratedItem, "posterUrl" | "thumbUrl" | "backdropUrl">,
+  shape: "wide" | "landscape" = "wide",
+): string | null {
+  if (shape === "landscape") return item.thumbUrl ?? item.backdropUrl ?? item.posterUrl ?? null;
+  return item.backdropUrl ?? item.thumbUrl ?? item.posterUrl ?? null;
 }
 
 export type DecoratedItem<T extends EmbyItem = EmbyItem> = T & {
@@ -39,62 +46,28 @@ export type DecoratedItem<T extends EmbyItem = EmbyItem> = T & {
   parentBackdropUrl: string | null;
 };
 
-/** Decorate one raw item with resolved poster/thumbnail/backdrop URLs. */
-export async function decorateItem<T extends EmbyItem>(
-  item: T,
-  includeBackdrop: boolean,
-  posterWidth = 400,
-  includeThumb = false,
-): Promise<DecoratedItem<T>> {
-  const parentBackdropItemId = item.parentBackdropItemId;
-  const parentBackdropTag = item.parentBackdropImageTags?.[0];
-  const [posterUrl, thumbUrl, backdropUrl, parentBackdropUrl] = await Promise.all([
-    safeImageUrl(item, "Primary", posterWidth),
-    includeThumb ? safeImageUrl(item, "Thumb", 640) : Promise.resolve(null),
-    includeBackdrop ? safeImageUrl(item, "Backdrop", 1280) : Promise.resolve(null),
-    includeBackdrop && parentBackdropItemId && parentBackdropTag
-      ? safeImageUrl(
-          {
-            id: parentBackdropItemId,
-            imageTags: {},
-            backdropImageTags: [parentBackdropTag],
-          },
-          "Backdrop",
-          1280,
-        )
-      : Promise.resolve(null),
-  ]);
-  return { ...item, posterUrl, thumbUrl, backdropUrl, parentBackdropUrl };
+/** Copy the backend's URLs onto the item in the shape the cards expect. */
+export function decorateItem<T extends EmbyItem>(item: T): DecoratedItem<T> {
+  return {
+    ...item,
+    posterUrl: artworkUrl(item, "Primary"),
+    thumbUrl: artworkUrl(item, "Thumb"),
+    backdropUrl: artworkUrl(item, "Backdrop"),
+    parentBackdropUrl: item.parentBackdropUrl ?? null,
+  };
 }
 
 /** Decorate a list of raw items (search results, actor works, home rows). */
-export async function decorateItems<T extends EmbyItem>(
-  items: T[],
-  withBackdrop = false,
-): Promise<DecoratedItem<T>[]> {
-  return Promise.all(items.map((item) => decorateItem(item, withBackdrop)));
+export function decorateItems<T extends EmbyItem>(items: T[]): DecoratedItem<T>[] {
+  return items.map(decorateItem);
 }
 
-/** One image URL per cast/crew member that has a primary image. */
-export async function personPhotoUrls(people: EmbyPerson[]): Promise<Record<string, string>> {
-  const withPhoto = people.filter((person) => person.id && person.primaryImageTag).slice(0, 40);
-  const entries = await Promise.all(
-    withPhoto.map(async (person): Promise<[string, string] | null> => {
-      const id = person.id as string;
-      const tag = person.primaryImageTag as string;
-      try {
-        const url = await embyImageUrl({
-          itemId: id,
-          imageType: "Primary",
-          maxWidth: 240,
-          tag,
-        });
-        return url.trim() ? [id, url] : null;
-      } catch (reason) {
-        console.warn("[emby] could not build a person image URL", reason);
-        return null;
-      }
-    }),
-  );
-  return Object.fromEntries(entries.filter((entry): entry is [string, string] => entry !== null));
+/** Photo URLs by person id, straight from the item response. */
+export function personPhotoUrls(people: EmbyPerson[]): Record<string, string> {
+  const entries = people
+    .filter((person): person is EmbyPerson & { id: string; imageUrl: string } =>
+      Boolean(person.id && person.imageUrl),
+    )
+    .map((person) => [person.id, person.imageUrl] as [string, string]);
+  return Object.fromEntries(entries);
 }

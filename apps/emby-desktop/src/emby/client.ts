@@ -79,7 +79,7 @@ function requireDesktop(): void {
  * 15s) and classifies its error. This watchdog only covers an IPC call that
  * never resolves at all, so it stays clearly slower; it also wraps local calls
  * such as reading the settings, which is why it says nothing about the network. */
-export const IPC_WATCHDOG_MS = 25_000;
+const IPC_WATCHDOG_MS = 25_000;
 
 /** Reject `promise` with a readable error when the backend never answers. */
 export function withTimeout<T>(promise: Promise<T>, timeoutMs = IPC_WATCHDOG_MS): Promise<T> {
@@ -125,10 +125,15 @@ const REASON_TEXT: Record<EmbySessionReason, string | null> = {
   server_error: null,
 };
 
+/** True for the reasons the backend can send (the table above is the list). */
+export function isSessionReason(value: unknown): value is EmbySessionReason {
+  return typeof value === "string" && value in REASON_TEXT;
+}
+
 function embyErrorReason(error: unknown): EmbySessionReason | null {
   if (typeof error !== "object" || error === null) return null;
   const value = (error as { reason?: unknown }).reason;
-  return typeof value === "string" && value in REASON_TEXT ? (value as EmbySessionReason) : null;
+  return isSessionReason(value) ? value : null;
 }
 
 /**
@@ -144,32 +149,28 @@ export function describeEmbyError(error: unknown, fallback: string): string {
   const reason = embyErrorReason(error);
   if (reason) return REASON_TEXT[reason] ?? message ?? fallback;
 
-  const normalized = message.toLowerCase();
-  const backendMissing =
-    normalized.includes("unknown command") ||
-    normalized.includes("not implemented") ||
-    (normalized.includes("command") && normalized.includes("not found")) ||
-    normalized.includes("not available");
-  if (backendMissing) return "Emby 后端尚未就绪（" + message + "）。";
+  // Everything else is either a Chinese sentence from `emby-api` or an HTTP
+  // status text that still carries the (redacted) request URL; the UI splits
+  // the URL off for its folded "详情" line (see `ErrorNotice`).
   return message || fallback;
 }
 async function invokeEmby<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  // The single desktop guard: every command goes through here, so no call site
+  // has to remember it (the 19 `requireDesktop()` calls this replaced drifted).
+  requireDesktop();
   return invoke<T>(command, args);
 }
 
 export async function embyLogin(req: EmbyCredentials): Promise<EmbySession> {
-  requireDesktop();
   return invokeEmby<EmbySession>("emby_login", { req });
 }
 
 export async function embyLogout(): Promise<EmbySessionBoot> {
-  requireDesktop();
   return invokeEmby<EmbySessionBoot>("emby_logout");
 }
 
 /** Single-flight startup restore; pass force=true only for a user retry. */
 export async function embySessionBoot(force = false): Promise<EmbySessionBoot> {
-  requireDesktop();
   return invokeEmby<EmbySessionBoot>("emby_session_boot", force ? { force: true } : undefined);
 }
 
@@ -181,28 +182,23 @@ export function onEmbySessionEvent(
 }
 
 export async function embyViews(): Promise<EmbyView[]> {
-  requireDesktop();
   return invokeEmby<EmbyView[]>("emby_views");
 }
 
 export async function embyItems(req: EmbyItemsRequest): Promise<EmbyItemsPage> {
-  requireDesktop();
   return invokeEmby<EmbyItemsPage>("emby_items", { req });
 }
 
 export async function embyResume(req: EmbyResumeRequest = {}): Promise<EmbyItemsPage> {
-  requireDesktop();
   return invokeEmby<EmbyItemsPage>("emby_resume", { req });
 }
 
 export async function embyItem(id: string): Promise<EmbyItem> {
-  requireDesktop();
   return invokeEmby<EmbyItem>("emby_item", { id });
 }
 
 /** "More like this" for a movie or series. */
 export async function embySimilar(id: string, limit?: number): Promise<EmbyItemsPage> {
-  requireDesktop();
   return invokeEmby<EmbyItemsPage>("emby_similar", { id, ...(limit ? { limit } : {}) });
 }
 
@@ -213,7 +209,6 @@ export async function embyPersonItems(
   personIdOrRequest: string | EmbyPersonItemsRequest,
   limit?: number,
 ): Promise<EmbyItemsPage> {
-  requireDesktop();
   const request =
     typeof personIdOrRequest === "string"
       ? { personId: personIdOrRequest, ...(limit ? { limit } : {}) }
@@ -231,7 +226,6 @@ export async function embySetPlayed(
   itemIdOrRequest: string | EmbySetPlayedRequest,
   played?: boolean,
 ): Promise<void> {
-  requireDesktop();
   const request =
     typeof itemIdOrRequest === "string"
       ? { itemId: itemIdOrRequest, played: played === true }
@@ -246,7 +240,6 @@ export async function embySetFavorite(
   itemIdOrRequest: string | EmbySetFavoriteRequest,
   favorite?: boolean,
 ): Promise<void> {
-  requireDesktop();
   const request =
     typeof itemIdOrRequest === "string"
       ? { itemId: itemIdOrRequest, favorite: favorite === true }
@@ -259,13 +252,11 @@ export async function embySetFavorite(
 
 /** File paths Emby will delete together with the item. */
 export async function embyDeleteInfo(id: string): Promise<string[]> {
-  requireDesktop();
   return invokeEmby<string[]>("emby_delete_info", { id });
 }
 
 /** Deletes items from the library and their files; caller confirms first. */
 export async function embyDeleteItems(ids: string[]): Promise<void> {
-  requireDesktop();
   await invokeEmby<void>("emby_delete_items", { ids });
 }
 
@@ -273,7 +264,6 @@ export async function embyDeleteItems(ids: string[]): Promise<void> {
 export async function embyRemoteSearch(
   req: EmbyRemoteSearchRequest,
 ): Promise<EmbyRemoteSearchResult[]> {
-  requireDesktop();
   return invokeEmby<EmbyRemoteSearchResult[]>("emby_remote_search", { req });
 }
 
@@ -281,7 +271,6 @@ export async function embyRemoteSearch(
 export async function embyApplyRemoteSearch(
   req: EmbyApplyRemoteSearchRequest,
 ): Promise<void> {
-  requireDesktop();
   await invokeEmby<void>("emby_apply_remote_search", { req });
 }
 
@@ -290,7 +279,6 @@ export async function embyRemoteSearchImage(
   imageUrl: string,
   provider?: string | null,
 ): Promise<string> {
-  requireDesktop();
   return invokeEmby<string>("emby_remote_search_image", {
     imageUrl,
     provider: provider ?? null,
@@ -301,7 +289,6 @@ export async function embyPlaybackTarget(
   itemId: string,
   startSeconds?: number,
 ): Promise<EmbyPlaybackTarget> {
-  requireDesktop();
   // Supplying the known resume point avoids a second DETAIL_FIELDS request in
   // the Rust client. Omitting it keeps the server-side lookup for callers that
   // do not have the item's UserData.
@@ -311,11 +298,9 @@ export async function embyPlaybackTarget(
 }
 
 export async function embyReportPlayback(req: EmbyPlaybackReportRequest): Promise<void> {
-  requireDesktop();
   await invokeEmby<void>("emby_report_playback", { req });
 }
 
 export async function embyImageUrl(req: EmbyImageRequest): Promise<string> {
-  requireDesktop();
   return invokeEmby<string>("emby_image_url", { req });
 }

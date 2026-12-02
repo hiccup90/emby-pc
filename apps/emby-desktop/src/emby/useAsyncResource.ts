@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { describeEmbyError, withTimeout } from "./client";
 
-export type AsyncStatus = "idle" | "loading" | "ready" | "error";
+type AsyncStatus = "idle" | "loading" | "ready" | "error";
 
-export interface AsyncResource<T> {
+interface AsyncResource<T> {
   status: AsyncStatus;
   data: T | null;
   error: string | null;

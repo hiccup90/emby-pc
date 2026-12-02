@@ -58,6 +58,16 @@ pub struct EmbyItem {
     pub run_time_ticks: Option<i64>,
     pub image_tags: HashMap<String, String>,
     pub backdrop_image_tags: Vec<String>,
+    /// Absolute image URLs, filled by the app layer once per response so the
+    /// UI never has to ask for them one by one (they carry the api_key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_backdrop_url: Option<String>,
     /// Series/season backdrop inherited by an episode. The episode's own
     /// Primary is a close-up screen grab; the hero prefers this wider art.
     pub parent_backdrop_item_id: Option<String>,
@@ -119,6 +129,9 @@ pub struct EmbyPerson {
     /// Emby person type: "Actor", "Director", "Writer", "GuestStar", ...
     pub kind: Option<String>,
     pub primary_image_tag: Option<String>,
+    /// Filled with the item response, like the item's own image URLs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
 }
 
 /// A video, audio or subtitle stream of the item's media.
@@ -320,6 +333,9 @@ pub(crate) struct RawPerson {
     #[serde(rename = "Type")]
     pub person_type: Option<String>,
     pub primary_image_tag: Option<String>,
+    /// Filled with the item response, like the item's own image URLs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -462,6 +478,11 @@ impl RawItem {
             parent_backdrop_item_id: self.parent_backdrop_item_id,
             parent_backdrop_image_tags: self.parent_backdrop_image_tags.unwrap_or_default(),
             primary_image_aspect_ratio: self.primary_image_aspect_ratio,
+            // Filled by the app layer once per response (see `emby::with_image_urls`).
+            poster_url: None,
+            thumb_url: None,
+            backdrop_url: None,
+            parent_backdrop_url: None,
             user_data: self.user_data.unwrap_or_default().into(),
             series_id: self.series_id,
             series_name: self.series_name,
@@ -516,6 +537,7 @@ impl RawPerson {
             role: trim_optional(self.role),
             kind: trim_optional(self.person_type),
             primary_image_tag: trim_optional(self.primary_image_tag),
+            image_url: None,
         })
     }
 }

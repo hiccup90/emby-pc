@@ -842,6 +842,7 @@ export default function App() {
               views={homeViews}
               viewsStatus={library.viewsStatus}
               viewsError={library.viewsError}
+              userData={library.userData}
               userId={session?.userId ?? ""}
               onOpen={openItem}
               onPlay={resumeItem}
@@ -919,6 +920,8 @@ export default function App() {
                 )
               }
               onOpenPerson={openActor}
+              userData={library.userData}
+              onUserData={library.applyUserData}
             />
           )}
         </div>

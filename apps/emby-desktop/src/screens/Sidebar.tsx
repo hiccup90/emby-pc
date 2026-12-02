@@ -24,13 +24,13 @@ function viewIcon(view: EmbyView): IconName {
       return "camera";
     case "music":
       return "music";
-    default: {
-      // Audiobooks are a "books" library; mixed content has no type at all.
-      const raw = view.collectionType?.trim().toLowerCase();
-      if (raw === "books") return "headphones";
-      if (!raw) return "layers";
+    // Audiobooks are a "books" library; mixed content has no type at all.
+    case "books":
+      return "headphones";
+    case "mixed":
+      return "layers";
+    default:
       return "folder";
-    }
   }
 }
 

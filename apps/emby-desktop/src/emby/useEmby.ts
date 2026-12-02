@@ -1,19 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  describeEmbyError,
-  embyItem,
-  embyItems,
-  embyLogin,
-  embyLogout,
-  embyPlaybackTarget,
-  embyResume,
-  embySessionBoot,
-  embySimilar,
-  embyViews,
-  hasTauriRuntime,
-  onEmbySessionEvent,
-  withTimeout,
-} from "./client";
+import { describeEmbyError, embyItem, embyItems, embyLogin, embyLogout, embyPlaybackTarget, embyResume, embySessionBoot, embySimilar, embyViews, hasTauriRuntime, onEmbySessionEvent, withTimeout, isSessionReason } from "./client";
 import type { EmbyCredentials } from "./client";
 import type {
   EmbyItem,
@@ -24,19 +10,42 @@ import type {
   EmbySortOrder,
   EmbyView,
 } from "./contract";
-import { decorateItem, personPhotoUrls, type DecoratedItem } from "./artwork";
-import {
-  LIBRARY_MAX_ITEMS,
-  LIBRARY_PAGE_SIZE,
-  RESUME_LIMIT,
-  includeItemTypesForView,
-  pickDefaultView,
-} from "./library";
+import { decorateItem, decorateItems, personPhotoUrls, type DecoratedItem } from "./artwork";
+import { LIBRARY_MAX_ITEMS, LIBRARY_PAGE_SIZE, RESUME_LIMIT, includeItemTypesForView, pickDefaultView, viewSupportsTypeFilter } from "./library";
 
 /** A raw item plus resolved poster/thumbnail/backdrop URLs. */
 export type EmbyLibraryItem = DecoratedItem<EmbyItem>;
 
 export type EmbyLoadStatus = "idle" | "loading" | "ready" | "error";
+
+/** A local `UserData` change, applied on top of the server's copy. */
+export interface UserDataPatch {
+  played?: boolean;
+  favorite?: boolean;
+}
+
+/** Apply a session patch to one item; used by every screen that renders items. */
+export function withUserData<T extends EmbyLibraryItem>(
+  item: T,
+  patch: UserDataPatch | undefined,
+): T {
+  if (!patch) return item;
+  if (patch.played === undefined && patch.favorite === undefined) return item;
+  const played = patch.played ?? item.userData.played;
+  return {
+    ...item,
+    userData: {
+      ...item.userData,
+      ...(patch.played === undefined ? {} : { played: patch.played }),
+      ...(patch.favorite === undefined ? {} : { favorite: patch.favorite }),
+      // A watched series has nothing left to watch: the rail's unplayed badge
+      // reads this count, not `played`, so it has to move with it.
+      ...(patch.played === undefined
+        ? {}
+        : { unplayedItemCount: played ? 0 : item.userData.unplayedItemCount }),
+    },
+  };
+}
 
 export interface EmbyLibraryState {
   status: EmbyLoadStatus;
@@ -48,6 +57,8 @@ export interface EmbyLibraryState {
   views: EmbyView[];
   items: EmbyLibraryItem[];
   resumable: EmbyLibraryItem[];
+  /** Session watched/favorite patches, already applied to `items`/`resumable`. */
+  userData: Record<string, UserDataPatch>;
   totalItems: number;
   loadingMore: boolean;
   hasMore: boolean;
@@ -67,6 +78,12 @@ export interface EmbyLibraryController extends EmbyLibraryState {
   /** Re-read the continue-watching row after its request failed. */
   retryResume: () => void;
   refreshResume: () => void;
+  /**
+   * Record a watched/favorite change for one item. Every screen reads the same
+   * map, so a mark made on the detail page shows up in the library grid and the
+   * home rows without a refetch.
+   */
+  applyUserData: (itemId: string, patch: UserDataPatch) => void;
 }
 
 /** Emby `SortBy` values offered by the library toolbar. */
@@ -127,16 +144,6 @@ export interface EmbyLibraryOptions {
  * An unrecognised collection type (books, photos, musicvideos, boxsets, plugin
  * libraries) is NOT mixed: those views have a known content type of their own.
  */
-function isMixedCollection(view: Pick<EmbyView, "collectionType"> | null | undefined): boolean {
-  const value = view?.collectionType?.trim().toLowerCase();
-  return !value || value === "mixed";
-}
-
-/** Only the mixed-content library can be narrowed by item type. */
-function viewSupportsTypeFilter(view: EmbyView | null): boolean {
-  return isMixedCollection(view);
-}
-
 /** `IncludeItemTypes` for one page request, honouring the mixed-view filter. */
 function includeItemTypesForQuery(
   view: EmbyView,
@@ -179,6 +186,15 @@ export type EmbySessionState =
       lastServer: string | null;
       lastUserName: string | null;
     };
+
+/** One shape for "not signed in", used everywhere the state is set. */
+function signedOut(
+  reason: EmbySessionReason,
+  lastServer: string | null = null,
+  lastUserName: string | null = null,
+): EmbySessionState {
+  return { status: "signedOut", reason, lastServer, lastUserName };
+}
 
 export interface EmbySessionController {
   state: EmbySessionState;
@@ -237,6 +253,12 @@ interface LibraryStore {
   resumable: EmbyLibraryItem[];
   resumeStatus: EmbyLoadStatus;
   resumeError: string | null;
+  /**
+   * Watched/favorite changes made in this session, by item id. One map for the
+   * whole app: the detail page writes it, every screen reads it, so a mark is
+   * visible in the library grid and the home rows without a refetch.
+   */
+  userData: Record<string, UserDataPatch>;
 }
 
 function emptyStore(): LibraryStore {
@@ -248,38 +270,21 @@ function emptyStore(): LibraryStore {
     cache: {},
     queryKey: "",
     resumable: [],
+    userData: {},
     resumeStatus: "idle",
     resumeError: null,
   };
 }
 
 function plainLibraryItem(item: EmbyItem): EmbyLibraryItem {
-  return {
-    ...item,
-    posterUrl: null,
-    thumbUrl: null,
-    backdropUrl: null,
-    parentBackdropUrl: null,
-  };
+  return decorateItem(item);
 }
 
 /** Map a structured command error to a session reason; unknown errors are server errors. */
 function sessionReasonFromError(error: unknown): EmbySessionReason {
-  if (typeof error === "object" && error !== null && "reason" in error) {
-    const reason = (error as { reason?: unknown }).reason;
-    if (
-      reason === "none" ||
-      reason === "token_rejected" ||
-      reason === "unreachable" ||
-      reason === "server_error" ||
-      reason === "storage_error" ||
-      reason === "invalid_credentials" ||
-      reason === "invalid_request"
-    ) {
-      return reason;
-    }
-  }
-  return "server_error";
+  if (typeof error !== "object" || error === null) return "server_error";
+  const reason = (error as { reason?: unknown }).reason;
+  return isSessionReason(reason) ? reason : "server_error";
 }
 
 export function useEmbySession(): EmbySessionController {
@@ -287,7 +292,7 @@ export function useEmbySession(): EmbySessionController {
   const [state, setState] = useState<EmbySessionState>(() =>
     desktop
       ? { status: "booting" }
-      : { status: "signedOut", reason: "none", lastServer: null, lastUserName: null },
+      : signedOut("none", null, null),
   );
   const [loginPending, setLoginPending] = useState(false);
   const [logoutPending, setLogoutPending] = useState(false);
@@ -300,24 +305,14 @@ export function useEmbySession(): EmbySessionController {
       setState({ status: "signedIn", session: result.session });
       return;
     }
-    setState({
-      status: "signedOut",
-      reason: result.reason,
-      lastServer: result.lastServer ?? null,
-      lastUserName: result.lastUserName ?? null,
-    });
+    setState(signedOut(result.reason, result.lastServer ?? null, result.lastUserName ?? null));
   }, []);
 
   // One startup boot: the backend owns retry/backoff and single-flight; the UI
   // shows BootScreen until it resolves.
   useEffect(() => {
     if (!desktop) {
-      setState({
-        status: "signedOut",
-        reason: "none",
-        lastServer: null,
-        lastUserName: null,
-      });
+      setState(signedOut("none", null, null));
       return undefined;
     }
 
@@ -329,12 +324,7 @@ export function useEmbySession(): EmbySessionController {
       })
       .catch((reason: unknown) => {
         if (cancelled) return;
-        setState({
-          status: "signedOut",
-          reason: sessionReasonFromError(reason),
-          lastServer: null,
-          lastUserName: null,
-        });
+        setState(signedOut(sessionReasonFromError(reason), null, null));
       });
     return () => {
       cancelled = true;
@@ -431,12 +421,7 @@ export function useEmbySession(): EmbySessionController {
     } catch (reason) {
       console.warn("[emby] logout failed; clearing the local session anyway", reason);
     } finally {
-      setState({
-        status: "signedOut",
-        reason: "none",
-        lastServer: session?.serverUrl ?? null,
-        lastUserName: session?.userName ?? null,
-      });
+      setState(signedOut("none", session?.serverUrl ?? null, session?.userName ?? null));
       setLoginPending(false);
       setLoginError(null);
       setLogoutPending(false);
@@ -546,11 +531,9 @@ export function useEmbyLibrary(
           ...(includeItemTypes ? { includeItemTypes } : {}),
           ...(activeQuery.unplayedOnly ? { filters: "IsUnplayed" } : {}),
         });
-        const decorated = await Promise.all(
-          // The thumbnail view needs both sources Emby's own client uses:
-          // Thumb first, then the 16:9 Backdrop. Never crop the poster.
-          page.items.map((item) => decorateItem(item, true, 400, true)),
-        );
+        // The thumbnail view needs both sources Emby's own client uses:
+        // Thumb first, then the 16:9 Backdrop. Never crop the poster.
+        const decorated = decorateItems(page.items);
         if (generation !== generationRef.current) return;
 
         updateStore((current) => {
@@ -652,9 +635,7 @@ export function useEmbyLibrary(
         let resumable: EmbyLibraryItem[] = [];
         let resumeFailure: string | null = null;
         if (resumeResult.status === "fulfilled") {
-          resumable = await Promise.all(
-            resumeResult.value.items.map((item) => decorateItem(item, true, 640, true)),
-          );
+          resumable = decorateItems(resumeResult.value.items);
           if (generation !== generationRef.current) return;
         } else {
           console.warn("[emby] continue-watching request failed", resumeResult.reason);
@@ -820,9 +801,7 @@ export function useEmbyLibrary(
         if (generation !== generationRef.current || requestId !== resumeRequestRef.current) {
           return;
         }
-        const resumable = await Promise.all(
-          page.items.map((item) => decorateItem(item, true, 640, true)),
-        );
+        const resumable = decorateItems(page.items);
         if (generation !== generationRef.current || requestId !== resumeRequestRef.current) {
           return;
         }
@@ -851,14 +830,29 @@ export function useEmbyLibrary(
       ? store.viewsError
       : cache?.error ?? null;
 
+  const userData = store.userData;
+  const applyUserData = useCallback(
+    (itemId: string, patch: UserDataPatch) => {
+      updateStore((current) => ({
+        ...current,
+        userData: {
+          ...current.userData,
+          [itemId]: { ...(current.userData[itemId] ?? {}), ...patch },
+        },
+      }));
+    },
+    [updateStore],
+  );
+
   return {
     status,
     viewsStatus: store.viewsStatus,
     viewsError: store.viewsError,
     view,
     views: store.views,
-    items: cache?.items ?? [],
-    resumable: store.resumable,
+    items: (cache?.items ?? []).map((item) => withUserData(item, userData[item.id])),
+    resumable: store.resumable.map((item) => withUserData(item, userData[item.id])),
+    userData,
     totalItems: cache?.total ?? 0,
     loadingMore: cache?.loadingMore ?? false,
     hasMore: Boolean(
@@ -877,6 +871,7 @@ export function useEmbyLibrary(
     reload,
     retryResume,
     refreshResume,
+    applyUserData,
   };
 }
 
@@ -912,13 +907,11 @@ export function useEmbyDetail(
     setLoading(true);
 
     void embyItem(itemId)
-      .then(async (next) => {
-        const decorated = await decorateItem(next, true, 600, true);
+      .then((next) => {
         if (disposed) return;
-        setItem(decorated);
+        setItem(decorateItem(next));
         setLoading(false);
-        const urls = await personPhotoUrls(next.people);
-        if (!disposed) setPhotos(urls);
+        setPhotos(personPhotoUrls(next.people));
       })
       .catch((reason: unknown) => {
         if (disposed) return;
@@ -950,7 +943,7 @@ export function useEmbySimilar(itemId: string | null, enabled: boolean): EmbySim
     if (!itemId || !enabled || !desktop) return;
     let disposed = false;
     void embySimilar(itemId, 12)
-      .then((page) => Promise.all(page.items.map((item) => decorateItem(item, false))))
+      .then((page) => decorateItems(page.items))
       .then((decorated) => {
         if (!disposed) setItems(decorated);
       })

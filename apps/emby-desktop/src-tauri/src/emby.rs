@@ -42,6 +42,76 @@ const DEFAULT_RESUME_LIMIT: u32 = 16;
 const DEFAULT_SIMILAR_LIMIT: u32 = 12;
 const DEFAULT_PERSON_LIMIT: u32 = 60;
 
+/// Image widths the UI renders at. Held here so one response can carry every
+/// URL the page needs instead of one `emby_image_url` call per image.
+const POSTER_WIDTH: u32 = 400;
+const THUMB_WIDTH: u32 = 640;
+const BACKDROP_WIDTH: u32 = 1280;
+const PERSON_WIDTH: u32 = 240;
+
+/// Build one image URL; a missing tag means "the server has no such image".
+fn image_url(
+    client: &EmbyClient,
+    item_id: &str,
+    image_type: &str,
+    max_width: u32,
+    tag: Option<&str>,
+) -> Option<String> {
+    let tag = tag?;
+    client
+        .image_url(&EmbyImageRequest {
+            item_id: item_id.to_string(),
+            image_type: Some(image_type.to_string()),
+            max_width: Some(max_width),
+            tag: Some(tag.to_string()),
+        })
+        .ok()
+}
+
+/// Fill the item's (and its people's) image URLs from the session it was
+/// fetched with. The token stays here: the URLs carry the api_key, the same way
+/// `emby_image_url` did, but the UI no longer needs one call per image.
+fn with_image_urls(client: &EmbyClient, items: &mut [EmbyItem]) {
+    for item in items.iter_mut() {
+        item.poster_url = image_url(
+            client,
+            &item.id,
+            "Primary",
+            POSTER_WIDTH,
+            item.image_tags.get("Primary").map(String::as_str),
+        );
+        item.thumb_url = image_url(
+            client,
+            &item.id,
+            "Thumb",
+            THUMB_WIDTH,
+            item.image_tags.get("Thumb").map(String::as_str),
+        );
+        item.backdrop_url = image_url(
+            client,
+            &item.id,
+            "Backdrop",
+            BACKDROP_WIDTH,
+            item.backdrop_image_tags.first().map(String::as_str),
+        );
+        item.parent_backdrop_url = match (
+            item.parent_backdrop_item_id.as_deref(),
+            item.parent_backdrop_image_tags.first(),
+        ) {
+            (Some(parent_id), Some(tag)) => {
+                image_url(client, parent_id, "Backdrop", BACKDROP_WIDTH, Some(tag))
+            }
+            _ => None,
+        };
+        for person in item.people.iter_mut() {
+            person.image_url = match (person.id.as_deref(), person.primary_image_tag.as_deref()) {
+                (Some(id), Some(tag)) => image_url(client, id, "Primary", PERSON_WIDTH, Some(tag)),
+                _ => None,
+            };
+        }
+    }
+}
+
 /// Machine-readable reason shared by boot results and command errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -518,7 +588,10 @@ pub async fn emby_items(
     let session = state.require_session().await?;
     let client = state.client(&session);
     match client.items(&session.user_id, &req).await {
-        Ok(page) => Ok(page),
+        Ok(mut page) => {
+            with_image_urls(&client, &mut page.items);
+            Ok(page)
+        }
         Err(err) => Err(state.fail(err).await),
     }
 }
@@ -532,7 +605,10 @@ pub async fn emby_resume(
     let client = state.client(&session);
     let limit = req.limit.unwrap_or(DEFAULT_RESUME_LIMIT);
     match client.resume(&session.user_id, limit).await {
-        Ok(page) => Ok(page),
+        Ok(mut page) => {
+            with_image_urls(&client, &mut page.items);
+            Ok(page)
+        }
         Err(err) => Err(state.fail(err).await),
     }
 }
@@ -545,7 +621,10 @@ pub async fn emby_item(
     let session = state.require_session().await?;
     let client = state.client(&session);
     match client.item(&session.user_id, &id).await {
-        Ok(item) => Ok(item),
+        Ok(mut item) => {
+            with_image_urls(&client, std::slice::from_mut(&mut item));
+            Ok(item)
+        }
         Err(err) => Err(state.fail(err).await),
     }
 }
@@ -560,7 +639,10 @@ pub async fn emby_similar(
     let client = state.client(&session);
     let limit = limit.unwrap_or(DEFAULT_SIMILAR_LIMIT).clamp(1, 50);
     match client.similar(&session.user_id, &id, limit).await {
-        Ok(page) => Ok(page),
+        Ok(mut page) => {
+            with_image_urls(&client, &mut page.items);
+            Ok(page)
+        }
         Err(err) => Err(state.fail(err).await),
     }
 }
@@ -575,7 +657,10 @@ pub async fn emby_person_items(
     let client = state.client(&session);
     let limit = limit.unwrap_or(DEFAULT_PERSON_LIMIT).clamp(1, 200);
     match client.person_items(&session.user_id, &person_id, limit).await {
-        Ok(page) => Ok(page),
+        Ok(mut page) => {
+            with_image_urls(&client, &mut page.items);
+            Ok(page)
+        }
         Err(err) => Err(state.fail(err).await),
     }
 }
