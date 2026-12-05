@@ -271,7 +271,9 @@ export function HubRow({
   const page = (direction: -1 | 1) => {
     const track = trackRef.current;
     if (!track) return;
-    track.scrollBy({ left: direction * track.clientWidth * 0.85, behavior: "smooth" });
+    const max = Math.max(0, track.scrollWidth - track.clientWidth);
+    const left = Math.min(max, Math.max(0, track.scrollLeft + direction * track.clientWidth * 0.85));
+    track.scrollTo({ left, behavior: "smooth" });
   };
 
   useEffect(() => {
@@ -374,7 +376,7 @@ export function HubRow({
           disabled={!edges.back}
           aria-label={`${title}：向前翻一页`}
         >
-          <Icon name="chevron-left" size={22} />
+          <Icon name="chevron-left" size={18} />
         </button>
         <button
           type="button"
@@ -383,10 +385,17 @@ export function HubRow({
           disabled={!edges.forward}
           aria-label={`${title}：向后翻一页`}
         >
-          <Icon name="chevron-right" size={22} />
+          <Icon name="chevron-right" size={18} />
         </button>
       <div
-        className={`hub__track hub__track--${variant}`}
+        className={[
+          "hub__track",
+          `hub__track--${variant}`,
+          !edges.back && "is-at-start",
+          !edges.forward && "is-at-end",
+        ]
+          .filter(Boolean)
+          .join(" ")}
         ref={trackRef}
         onScroll={updateEdges}
         onPointerDown={onPointerDown}
