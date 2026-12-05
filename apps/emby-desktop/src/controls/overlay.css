@@ -813,7 +813,12 @@ input:focus:not(:focus-visible) {
   --ov-thumb-offset: 6px;
   --ov-track: 3px;
   width: 84px;
-  flex: 0 0 84px;
+  /* The only control that can give way: below ~830px the fixed 84px track made
+     the right-hand group wider than its 1fr column, and with `justify-content:
+     flex-end` its buttons slid left under the centred clock. Shrink the track
+     (still draggable down to 48px) instead of overflowing the column. */
+  flex: 0 1 84px;
+  min-width: 48px;
   /* Room for the input, which overhangs the rail by half a thumb. */
   margin: 0 10px 0 4px;
 }
