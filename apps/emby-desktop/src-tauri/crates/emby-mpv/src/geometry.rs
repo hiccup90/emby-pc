@@ -96,6 +96,7 @@ mod tests {
         VideoSync {
             seq: 1,
             visible,
+            video_visible: true,
             x,
             y,
             w,

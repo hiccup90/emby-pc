@@ -675,7 +675,9 @@ impl PlayerService {
             Some(host) => {
                 // `false` only means "stale seq" or "window destroyed"; not an
                 // IPC error the UI needs to handle.
-                if host.push_sync(request) {
+                // The overlay follows `visible`; only the surface honours
+                // `video_visible`, which is cleared while loading artwork shows.
+                if host.push_sync(request.for_host()) {
                     *self.lock_last_sync() = Some(request);
                 }
                 Ok(())
@@ -761,7 +763,7 @@ impl PlayerService {
             return;
         };
         sync.seq = 0;
-        let posted = host.push_sync(sync);
+        let posted = host.push_sync(sync.for_host());
         eprintln!("[player] video re-sync after fullscreen: posted={posted}");
     }
 

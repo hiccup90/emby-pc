@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { RefObject } from "react";
 import { invokeVideoSync } from "./tauri";
 
@@ -14,9 +14,25 @@ function takeVideoSyncSeq(): number {
 
 /**
  * Keeps the native video window aligned with the DOM video slot.
- * Only active inside Tauri; the browser preview never sends commands.
+ * Only active inside Tauri; the browser preview never sends commands. The
+ * surface can be hidden independently (`videoVisible`) while the overlay stays
+ * present, e.g. when the player shows the item's artwork while loading.
  */
-export function useVideoSync(slotRef: RefObject<HTMLDivElement>, enabled: boolean): void {
+export function useVideoSync(
+  slotRef: RefObject<HTMLDivElement>,
+  enabled: boolean,
+  videoVisible = true,
+): void {
+  const videoVisibleRef = useRef(videoVisible);
+  const flushRef = useRef<(() => void) | null>(null);
+
+  // Resend geometry when only the surface switch changes. Tearing the main
+  // effect down for this would send `visible: false` and hide the overlay too.
+  useEffect(() => {
+    videoVisibleRef.current = videoVisible;
+    flushRef.current?.();
+  }, [videoVisible]);
+
   useEffect(() => {
     const element = slotRef.current;
     if (!enabled || !element) return;
@@ -35,6 +51,7 @@ export function useVideoSync(slotRef: RefObject<HTMLDivElement>, enabled: boolea
       void invokeVideoSync({
         seq: takeVideoSyncSeq(),
         visible,
+        videoVisible: visible && videoVisibleRef.current,
         x: Math.round(rect.left),
         y: Math.round(rect.top),
         w: Math.round(rect.width),
@@ -87,10 +104,12 @@ export function useVideoSync(slotRef: RefObject<HTMLDivElement>, enabled: boolea
     window.addEventListener("scroll", schedule, true);
     document.addEventListener("visibilitychange", onVisibilityChange);
     watchDpr();
+    flushRef.current = () => flush();
     schedule();
 
     return () => {
       disposed = true;
+      flushRef.current = null;
       observer.disconnect();
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", schedule, true);
@@ -103,6 +122,7 @@ export function useVideoSync(slotRef: RefObject<HTMLDivElement>, enabled: boolea
       void invokeVideoSync({
         seq: takeVideoSyncSeq(),
         visible: false,
+        videoVisible: false,
         x: 0,
         y: 0,
         w: 0,

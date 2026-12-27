@@ -208,6 +208,7 @@ mod tests {
         VideoSync {
             seq: 1,
             visible: true,
+            video_visible: true,
             x,
             y,
             w,

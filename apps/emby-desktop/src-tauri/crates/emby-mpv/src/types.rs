@@ -112,7 +112,14 @@ impl PlayerTrack {
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct VideoSync {
     pub seq: u64,
+    /// Whether the page and the controls overlay own this rectangle. It can stay
+    /// true while the item's artwork is on screen and the video has not started.
     pub visible: bool,
+    /// Whether the native video surface itself may show. The player clears it
+    /// while loading so the page's artwork is visible; the overlay stays up
+    /// (see [`Self::for_host`]).
+    #[cfg_attr(feature = "serde", serde(default = "video_visible_default"))]
+    pub video_visible: bool,
     pub x: f64,
     pub y: f64,
     pub w: f64,
@@ -125,6 +132,7 @@ impl VideoSync {
         Self {
             seq,
             visible: false,
+            video_visible: false,
             x: 0.0,
             y: 0.0,
             w: 0.0,
@@ -132,6 +140,22 @@ impl VideoSync {
             dpr: 1.0,
         }
     }
+
+    /// The sync handed to the native video host: the surface only shows when
+    /// both the page (`visible`) and the surface switch (`video_visible`) are on.
+    pub fn for_host(self) -> Self {
+        Self {
+            visible: self.visible && self.video_visible,
+            ..self
+        }
+    }
+}
+
+/// Older payloads (and the overlay's own fixtures) predate the surface switch
+/// and always meant "show the video wherever the page is visible".
+#[cfg(feature = "serde")]
+fn video_visible_default() -> bool {
+    true
 }
 
 /// `player_open` request.
@@ -298,13 +322,40 @@ mod tests {
     #[cfg(feature = "serde-tests")]
     fn video_sync_deserializes_from_frontend_camel_case() {
         let sync: VideoSync = serde_json::from_str(
-            r#"{"seq":42,"visible":true,"x":10.5,"y":20.0,"w":640.0,"h":360.0,"dpr":1.5}"#,
+            r#"{"seq":42,"visible":true,"videoVisible":false,"x":10.5,"y":20.0,"w":640.0,"h":360.0,"dpr":1.5}"#,
         )
         .unwrap();
         assert_eq!(sync.seq, 42);
         assert!(sync.visible);
+        assert!(!sync.video_visible);
         assert!((sync.x - 10.5).abs() < f64::EPSILON);
         assert!((sync.dpr - 1.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    #[cfg(feature = "serde-tests")]
+    fn video_sync_without_surface_switch_keeps_the_video_visible() {
+        let sync: VideoSync = serde_json::from_str(
+            r#"{"seq":1,"visible":true,"x":0.0,"y":0.0,"w":1.0,"h":1.0,"dpr":1.0}"#,
+        )
+        .unwrap();
+        assert!(sync.video_visible);
+        assert!(sync.for_host().visible);
+    }
+
+    #[test]
+    fn the_surface_can_hide_while_the_controls_stay_present() {
+        let sync = VideoSync {
+            seq: 7,
+            visible: true,
+            video_visible: false,
+            ..VideoSync::hidden(0)
+        };
+        let surface = sync.for_host();
+        assert!(!surface.visible);
+        assert_eq!(surface.seq, sync.seq);
+        assert!(sync.visible, "the page keeps the controls overlay visible");
+        assert!(VideoSync { video_visible: true, ..sync }.for_host().visible);
     }
 
     #[test]

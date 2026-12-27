@@ -39,6 +39,25 @@
   background: #000;
 }
 
+/* Mounted under the native video host, so it shows through only while the
+   host is hidden for loading (and in the browser preview, which has no host). */
+.player-poster {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #000;
+}
+
+.player-poster img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.6;
+  pointer-events: none;
+  user-select: none;
+}
+
 .player-hint {
   position: absolute;
   top: 50%;
@@ -57,4 +76,3 @@
 .player-hint--error {
   color: var(--danger);
 }
-

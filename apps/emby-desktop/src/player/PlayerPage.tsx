@@ -65,6 +65,11 @@ interface PlayerPageProps {
   playback?: EmbyPlaybackTarget;
   /** Title row for the controls overlay. */
   meta?: PlaybackMeta;
+  /**
+   * Wide artwork for the loading state; the shell resolves it from the item
+   * (a series backdrop for episodes). Absent means the page stays black.
+   */
+  artworkUrl?: string | null;
   /** Series (or movie) id; keys the remembered audio/subtitle choice. */
   trackScope?: string | null;
   /** Start the next episode; resolves false when there is none. */
@@ -100,6 +105,7 @@ interface PlayerPageProps {
 export default function PlayerPage({
   playback,
   meta,
+  artworkUrl = null,
   trackScope = null,
   onNext,
   onPrevious,
@@ -239,7 +245,11 @@ export default function PlayerPage({
     isFullscreenRef.current = isFullscreen;
   }, [isFullscreen]);
 
-  useVideoSync(slotRef, isDesktop);
+  // While the stream opens the page shows the artwork instead of the native
+  // surface; the overlay still follows the page, so the controls (and any
+  // error card) remain available throughout the load.
+  const videoLoaded = status !== "idle" && status !== "loading";
+  useVideoSync(slotRef, isDesktop, videoLoaded);
 
   // The player page owns the borderless window mode. `player_ui_mode` is
   // idempotent, so StrictMode's mount/unmount/mount cycle is safe.
@@ -874,9 +884,10 @@ export default function PlayerPage({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // One short line at most: the video is the page and covers this text on a
-  // real machine — the same strings go to the controls window as `error` and
-  // `notice`, which is what the user actually sees.
+  // One short line at most: while loading, the artwork replaces the native
+  // surface and this line is visible on top of it. Once playing, the native
+  // video covers it and the same strings go to the controls window as `error`
+  // and `notice`, which is what the user actually sees.
   const hint = !isDesktop
     ? "需要桌面环境"
     : errorText ??
@@ -909,6 +920,13 @@ export default function PlayerPage({
           aria-label="视频画面区域，双击切换全屏"
           onDoubleClick={isDesktop ? undefined : () => void toggleFullscreen()}
         >
+          {artworkUrl && (
+            // Always mounted under the host: the video window covers it while
+            // playing, so finishing a load cannot flash a black frame first.
+            <div className="player-poster" aria-hidden="true">
+              <img src={artworkUrl} alt="" draggable={false} />
+            </div>
+          )}
           {hint && (
             <p
               className={`player-hint${errorText ? " player-hint--error" : ""}`}

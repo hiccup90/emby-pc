@@ -57,6 +57,12 @@ export interface PlayerStats {
 export interface VideoSync {
   seq: number;
   visible: boolean;
+  /**
+   * Whether the native video surface may cover the page. `visible` keeps the
+   * controls overlay and geometry alive; the player clears this while the
+   * loading state shows the item's artwork instead.
+   */
+  videoVisible: boolean;
   x: number;
   y: number;
   w: number;

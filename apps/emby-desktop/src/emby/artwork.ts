@@ -31,7 +31,7 @@ export function artworkUrl(item: ArtworkSource, imageType: ArtworkKind): string 
  * Thumb (already cropped 16:9) over a Backdrop.
  */
 export function artworkFor(
-  item: Pick<DecoratedItem, "posterUrl" | "thumbUrl" | "backdropUrl">,
+  item: Pick<EmbyItem, "posterUrl" | "thumbUrl" | "backdropUrl">,
   shape: "wide" | "landscape" = "wide",
 ): string | null {
   if (shape === "landscape") return item.thumbUrl ?? item.backdropUrl ?? item.posterUrl ?? null;

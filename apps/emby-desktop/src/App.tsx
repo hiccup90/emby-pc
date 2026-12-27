@@ -14,6 +14,7 @@ import {
 import { clearEpisodeRunCache, fetchEpisodeRun } from "./emby/episodes";
 import { resolveHomeViews } from "./emby/library";
 import { playbackMeta, sessionItemScope } from "./emby/format";
+import { artworkFor } from "./emby/artwork";
 import { clearPlaybackReports, finishPlayback, flushPlaybackOnClose } from "./emby/playback";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import ActorScreen from "./screens/ActorScreen";
@@ -681,6 +682,10 @@ export default function App() {
         <PlayerPage
           playback={route.playback}
           meta={route.meta}
+          artworkUrl={
+            (route.item.type === "Episode" ? route.item.parentBackdropUrl : null) ??
+            artworkFor(route.item)
+          }
           trackScope={route.trackScope}
           onNext={playNext}
           onPrevious={playPrevious}
