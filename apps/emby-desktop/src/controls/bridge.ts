@@ -22,9 +22,20 @@ export async function invokePlayerUiMode(mode: OverlayUiMode): Promise<void> {
   await invoke<void>("player_ui_mode", { mode });
 }
 
-/** Overlay window: grow to the expanded panel height (bottom edge anchored). */
-export async function setOverlayExpanded(expanded: boolean): Promise<void> {
-  await invoke<void>("overlay_set_expanded", { expanded });
+/** CSS-pixel rectangle in the controls window's viewport. */
+export interface OverlayRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Overlay window: update the exposed panel and any floating controls. */
+export async function setOverlayExpanded(
+  expanded: boolean,
+  rects: OverlayRect[],
+): Promise<void> {
+  await invoke<void>("overlay_set_expanded", { expanded, rects });
 }
 
 /** Overlay window: when false the cursor passes through to the video. */

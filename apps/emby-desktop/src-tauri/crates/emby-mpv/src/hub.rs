@@ -5,7 +5,7 @@
 //! opens/stops/subscriptions and a stale snapshot can never overwrite a newer
 //! one in the UI.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use crate::types::PlayerSnapshot;
 
@@ -24,6 +24,10 @@ pub trait SnapshotSink: Send + Sync + 'static {
 struct HubInner {
     latest: PlayerSnapshot,
     seq: u64,
+    // A hub belongs to one host. Retirement revokes writes immediately but
+    // the worker keeps its lease until the mpv handle has been destroyed.
+    worker: Weak<WorkerSnapshots>,
+    retired: bool,
     /// The single `player_subscribe` channel. `player_subscribe` has no
     /// unsubscribe counterpart: a new subscription replaces the old one, so
     /// there is exactly one sink at a time (a dead channel is dropped on the
@@ -33,6 +37,54 @@ struct HubInner {
 
 pub struct SnapshotHub {
     inner: Mutex<HubInner>,
+}
+
+/// The only snapshot writer passed to the mpv thread. Its owner keeps only
+/// a Weak reference, so a detached thread still reserves the host by itself.
+pub(crate) struct WorkerSnapshots {
+    hub: Arc<SnapshotHub>,
+}
+
+impl WorkerSnapshots {
+    pub(crate) fn retire(&self) {
+        let committed = {
+            let mut inner = self.hub.lock();
+            if inner.retired {
+                return;
+            }
+            inner.retired = true;
+            let mut snapshot = PlayerSnapshot::default();
+            snapshot.volume = inner.latest.volume;
+            snapshot.muted = inner.latest.muted;
+            SnapshotHub::commit(&mut inner, snapshot)
+        };
+        // The channel callback is outside both the hub lock and any lock held
+        // by PlayerService::session when this method is called.
+        self.hub.fan_out(&committed.0, committed.1.as_ref());
+    }
+
+    pub(crate) fn publish(&self, snapshot: PlayerSnapshot) -> Option<PlayerSnapshot> {
+        self.update(|current| *current = snapshot)
+    }
+
+    pub(crate) fn update(
+        &self,
+        mutate: impl FnOnce(&mut PlayerSnapshot),
+    ) -> Option<PlayerSnapshot> {
+        let (snapshot, sink) = {
+            let mut inner = self.hub.lock();
+            // A new worker cannot claim this hub while `self` is alive.
+            // Check under the commit lock, not before acquiring it.
+            if inner.retired {
+                return None;
+            }
+            let mut snapshot = inner.latest.clone();
+            mutate(&mut snapshot);
+            SnapshotHub::commit(&mut inner, snapshot)
+        };
+        self.hub.fan_out(&snapshot, sink.as_ref());
+        Some(snapshot)
+    }
 }
 
 impl Default for SnapshotHub {
@@ -47,6 +99,8 @@ impl SnapshotHub {
             inner: Mutex::new(HubInner {
                 latest: PlayerSnapshot::default(),
                 seq: 0,
+                worker: Weak::new(),
+                retired: false,
                 sink: None,
             }),
         }
@@ -55,6 +109,22 @@ impl SnapshotHub {
     fn lock(&self) -> MutexGuard<'_, HubInner> {
         // A panic while holding the hub lock must not poison playback forever.
         self.inner.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub(crate) fn claim_worker(self: &Arc<Self>) -> Option<Arc<WorkerSnapshots>> {
+        let mut inner = self.lock();
+        if inner.worker.strong_count() != 0 {
+            return None;
+        }
+        let worker = Arc::new(WorkerSnapshots { hub: Arc::clone(self) });
+        inner.worker = Arc::downgrade(&worker);
+        inner.retired = false;
+        Some(worker)
+    }
+
+    /// Includes a worker still in terminate_destroy after a shutdown timeout.
+    pub fn has_worker(&self) -> bool {
+        self.lock().worker.strong_count() != 0
     }
 
     pub fn latest(&self) -> PlayerSnapshot {
@@ -196,6 +266,38 @@ mod tests {
                 *status = snapshot.status;
             }
         }
+    }
+
+    #[test]
+    fn retired_worker_cannot_commit_or_release_a_live_host() {
+        let hub = Arc::new(SnapshotHub::new());
+        let (sink, count, _) = CountingSink::new();
+        hub.set_sink(Arc::new(sink));
+        let worker = hub.claim_worker().unwrap();
+        let owner = Arc::downgrade(&worker);
+        worker.update(|s| s.status = STATUS_PLAYING.into()).unwrap();
+        let (release, wait) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            wait.recv().unwrap(); // simulate a delayed terminate_destroy
+            assert!(worker.publish(PlayerSnapshot::default()).is_none());
+            assert!(worker.update(|_| panic!("retired update ran")).is_none());
+        });
+        owner.upgrade().unwrap().retire();
+        let latest = hub.update(|s| s.status = STATUS_PAUSED.into());
+        assert!(hub.has_worker());
+        assert!(hub.claim_worker().is_none());
+        release.send(()).unwrap();
+        thread.join().unwrap();
+        assert_eq!(hub.latest(), latest);
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            4,
+            "worker play, retirement idle, and service update are all delivered"
+        );
+        assert!(!hub.has_worker());
+        let next = hub.claim_worker().unwrap();
+        assert!(owner.upgrade().is_none());
+        assert_eq!(next.publish(PlayerSnapshot::default()).unwrap().seq, latest.seq + 1);
     }
 
     #[test]

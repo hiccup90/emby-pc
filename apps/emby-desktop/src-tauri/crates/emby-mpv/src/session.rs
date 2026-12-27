@@ -12,13 +12,13 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::error::MpvError;
 use crate::ffi::*;
-use crate::hub::SnapshotHub;
+use crate::hub::{SnapshotHub, WorkerSnapshots};
 use crate::loader::MpvLibrary;
 use crate::options::{build_initial_options, MpvOption};
 use crate::state::SnapshotAssembler;
@@ -40,12 +40,14 @@ const MAX_EVENTS_PER_TICK: usize = 512;
 /// Properties observed after initialization. Formats must match the mpv
 /// property documentation, otherwise the value is reported as
 /// `MPV_FORMAT_NONE` and we simply ignore it.
-const OBSERVED: &[(&str, MpvFormat)] = &[
+const GLOBAL_PROPERTIES: &[(&str, MpvFormat)] = &[
+    ("volume", MPV_FORMAT_DOUBLE),
+    ("mute", MPV_FORMAT_FLAG),
+];
+const FILE_PROPERTIES: &[(&str, MpvFormat)] = &[
     ("pause", MPV_FORMAT_FLAG),
     ("time-pos", MPV_FORMAT_DOUBLE),
     ("duration", MPV_FORMAT_DOUBLE),
-    ("volume", MPV_FORMAT_DOUBLE),
-    ("mute", MPV_FORMAT_FLAG),
     ("width", MPV_FORMAT_INT64),
     ("height", MPV_FORMAT_INT64),
     ("eof-reached", MPV_FORMAT_FLAG),
@@ -81,6 +83,7 @@ pub struct PlayerSession {
     tx: Sender<PlayerCommand>,
     join: Option<JoinHandle<()>>,
     done: Receiver<()>,
+    worker: Weak<WorkerSnapshots>,
 }
 
 impl PlayerSession {
@@ -93,7 +96,10 @@ impl PlayerSession {
     ) -> Result<Self, MpvError> {
         let (tx, rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
-        let worker_hub = Arc::clone(&hub);
+        let worker_hub = hub.claim_worker().ok_or_else(|| {
+            MpvError::ThreadSpawn("previous mpv worker still owns the video host".into())
+        })?;
+        let worker = Arc::downgrade(&worker_hub);
         let join = thread::Builder::new()
             .name("emby-mpv".to_string())
             .spawn(move || {
@@ -108,6 +114,7 @@ impl PlayerSession {
             tx,
             join: Some(join),
             done: done_rx,
+            worker,
         })
     }
 
@@ -127,6 +134,14 @@ impl PlayerSession {
         self.tx.clone()
     }
 
+    /// Revoke publication while removing the session from the service. Must be
+    /// called after dropping PlayerService's session mutex: this notifies the
+    /// snapshot sink synchronously after releasing the hub lock.
+    pub fn retire(&self) {
+        if let Some(worker) = self.worker.upgrade() {
+            worker.retire();
+        }
+    }
 
     /// Ask the worker to quit, wait up to `timeout`, then join.
     ///
@@ -134,6 +149,7 @@ impl PlayerSession {
     /// then detached (process exit will clean it up) instead of blocking the
     /// UI thread indefinitely.
     pub fn shutdown(&mut self, timeout: Duration) -> bool {
+        self.retire();
         let _ = self.tx.send(PlayerCommand::Shutdown);
         let finished = match self.done.recv_timeout(timeout) {
             Ok(()) => true,
@@ -166,7 +182,7 @@ impl Drop for PlayerSession {
 fn run(
     library: MpvLibrary,
     config: SessionConfig,
-    hub: Arc<SnapshotHub>,
+    hub: Arc<WorkerSnapshots>,
     rx: Receiver<PlayerCommand>,
 ) {
     if let Err(err) = run_session(&library, &config, &hub, &rx) {
@@ -184,11 +200,11 @@ fn run(
 fn run_session(
     library: &MpvLibrary,
     config: &SessionConfig,
-    hub: &Arc<SnapshotHub>,
+    hub: &WorkerSnapshots,
     rx: &Receiver<PlayerCommand>,
 ) -> Result<(), MpvError> {
     let mut core = MpvCore::initialize(library, config)?;
-    core.observe_all();
+    core.observe(GLOBAL_PROPERTIES, 0);
 
     let mut assembler = SnapshotAssembler::new();
     assembler.set_volume(config.volume);
@@ -205,6 +221,9 @@ fn run_session(
     loop {
         // ---- commands -------------------------------------------------------
         for _ in 0..64 {
+            if shutdown_deadline.is_some() {
+                break;
+            }
             match rx.try_recv() {
                 Ok(PlayerCommand::Shutdown) => {
                     core.request_quit();
@@ -232,7 +251,7 @@ fn run_session(
                     // event from the previous file.
                     let snapshot = hub.publish(assembler.build());
                     assembler.clear_dirty();
-                    if let Some(reply) = reply {
+                    if let (Some(reply), Some(snapshot)) = (reply, snapshot) {
                         let _ = reply.send(snapshot);
                     }
                 }
@@ -247,13 +266,9 @@ fn run_session(
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    // Owner vanished; play out mpv's shutdown and exit. Only
-                    // request `quit` once, otherwise the deadline keeps being
-                    // pushed forward and the loop never exits.
-                    if shutdown_deadline.is_none() {
-                        core.request_quit();
-                        shutdown_deadline = Some(Instant::now() + SHUTDOWN_TIMEOUT);
-                    }
+                    // Owner vanished; play out mpv's shutdown and exit.
+                    core.request_quit();
+                    shutdown_deadline = Some(Instant::now() + SHUTDOWN_TIMEOUT);
                     break;
                 }
             }
@@ -267,9 +282,12 @@ fn run_session(
                 break;
             };
             processed += 1;
-            if let EventOutcome::Shutdown = handle_event(&core, &mut assembler, &frame) {
+            if frame.id == MPV_EVENT_SHUTDOWN {
                 shutdown_event_seen = true;
-                shutdown_deadline.get_or_insert_with(Instant::now);
+                break;
+            }
+            if shutdown_deadline.is_none() {
+                handle_event(&mut core, &mut assembler, &frame);
             }
             if processed >= MAX_EVENTS_PER_TICK {
                 break;
@@ -361,9 +379,10 @@ fn handle_command(
             Ok(())
         }
         PlayerCommand::Stop => {
-            core.command(&["stop"])?;
+            // Reset before requesting mpv's asynchronous stop: already-queued
+            // property/end events must not revive the idle snapshot.
             assembler.on_stopped();
-            Ok(())
+            core.command(&["stop"])
         }
         PlayerCommand::Shutdown | PlayerCommand::Stats(_) => Ok(()),
     }
@@ -428,7 +447,10 @@ fn handle_open(
             assembler.set_pending_seek(seconds);
         }
     }
-    core.command(&["loadfile", &url])?;
+    // The command result identifies this exact replacement, even if mpv has
+    // already moved on (redirect/error) before we can query the playlist.
+    let id = core.loadfile(&url)?;
+    assembler.expect_entry(id);
     // `keep-open=yes` parks the previous file at EOF with pause=true. A
     // pause=no before `loadfile` is not enough: mpv re-applies the parked
     // pause state while replacing the playlist entry, leaving the next
@@ -445,36 +467,33 @@ fn handle_open(
 
 // ---- event handling -----------------------------------------------------------------
 
-enum EventOutcome {
-    Continue,
-    Shutdown,
-}
-
 /// Copy of `mpv_event`'s scalar header plus its data pointer. The pointer is
 /// only valid until the next `mpv_wait_event` call, so it is consumed
 /// immediately.
 struct EventFrame {
     id: MpvEventId,
+    userdata: u64,
     data: *mut c_void,
 }
 
 fn handle_event(
-    core: &MpvCore<'_>,
+    core: &mut MpvCore<'_>,
     assembler: &mut SnapshotAssembler,
     frame: &EventFrame,
-) -> EventOutcome {
+) {
     match frame.id {
-        MPV_EVENT_SHUTDOWN => EventOutcome::Shutdown,
         MPV_EVENT_PROPERTY_CHANGE => {
-            apply_property_change(core, assembler, frame.data);
-            EventOutcome::Continue
+            if frame.userdata == 0 || assembler.accepts_observer(frame.userdata) {
+                apply_property_change(core, assembler, frame.data);
+            }
         }
-        MPV_EVENT_START_FILE => {
-            assembler.on_start_file();
-            EventOutcome::Continue
+        MPV_EVENT_START_FILE if !frame.data.is_null() => {
+            let start = unsafe { &*frame.data.cast::<MpvEventStartFile>() };
+            if assembler.on_start_file(start.playlist_entry_id) {
+                core.observe_entry(start.playlist_entry_id);
+            }
         }
-        MPV_EVENT_FILE_LOADED => {
-            assembler.on_file_loaded();
+        MPV_EVENT_FILE_LOADED if assembler.on_file_loaded() => {
             refresh_tracks(core, assembler);
             if let Some(seconds) = assembler.take_pending_seek() {
                 if let Err(err) = core
@@ -483,35 +502,28 @@ fn handle_event(
                     eprintln!("[emby-mpv] pending seek {seconds}s failed: {err}");
                 }
             }
-            EventOutcome::Continue
         }
-        MPV_EVENT_END_FILE => {
-            let mut reason = -1;
-            let mut error = None;
-            if !frame.data.is_null() {
-                let end = unsafe { &*(frame.data as *const MpvEventEndFile) };
-                reason = end.reason;
-                if end.reason == MPV_END_FILE_REASON_ERROR {
-                    // `mpv_error_string` is generic ("loading failed"), so add
-                    // the operation context the UI should show.
-                    error = Some(format!("playback failed: {}", core.lib.error_string(end.error)));
-                }
-            }
-            assembler.on_end_file(reason, error);
-            EventOutcome::Continue
+        MPV_EVENT_END_FILE if !frame.data.is_null() => {
+            let end = unsafe { &*frame.data.cast::<MpvEventEndFile>() };
+            let error = (end.reason == MPV_END_FILE_REASON_ERROR)
+                .then(|| format!("playback failed: {}", core.lib.error_string(end.error)));
+            assembler.on_end_file(end, error);
         }
         MPV_EVENT_SEEK | MPV_EVENT_PLAYBACK_RESTART | MPV_EVENT_VIDEO_RECONFIG => {
             // A discontinuity happened: re-send the snapshot even if the
             // tracked properties did not change.
             assembler.mark_dirty();
-            EventOutcome::Continue
         }
         MPV_EVENT_QUEUE_OVERFLOW => {
-            // We lost events; resync the UI from the tracked state.
-            assembler.mark_dirty();
-            EventOutcome::Continue
+            // Losing START/FILE_LOADED must not leave the UI loading forever
+            // or authorize the next anonymous FILE_LOADED by guesswork.
+            if assembler.status() == PlayerStatus::Loading {
+                assembler.set_error("playback failed: mpv event queue overflow");
+            } else {
+                assembler.mark_dirty();
+            }
         }
-        _ => EventOutcome::Continue,
+        _ => {},
     }
 }
 
@@ -677,6 +689,7 @@ fn is_truthy(value: &str) -> bool {
 struct MpvCore<'a> {
     lib: &'a MpvLibrary,
     handle: *mut MpvHandle,
+    observed_entry: Option<u64>,
     terminated: bool,
 }
 
@@ -689,6 +702,7 @@ impl<'a> MpvCore<'a> {
         let core = Self {
             lib,
             handle,
+            observed_entry: None,
             terminated: false,
         };
 
@@ -726,12 +740,26 @@ impl<'a> MpvCore<'a> {
         Ok(core)
     }
 
-    fn observe_all(&self) {
-        for (name, format) in OBSERVED {
+    /// Property changes are coalesced separately from the lifecycle event
+    /// queue. Re-register after the matching START, not at loadfile time when
+    /// mpv may still be playing the previous entry. This also requests fresh
+    /// initial values even when the two episodes have identical properties.
+    fn observe_entry(&mut self, id: i64) {
+        let userdata = id as u64;
+        if let Some(previous) = self.observed_entry.replace(userdata) {
+            unsafe { (self.lib.api.unobserve_property)(self.handle, previous) };
+        }
+        self.observe(FILE_PROPERTIES, userdata);
+    }
+
+    fn observe(&self, properties: &[(&str, MpvFormat)], userdata: u64) {
+        for (name, format) in properties {
             let Ok(cname) = CString::new(*name) else {
                 continue;
             };
-            let rc = unsafe { (self.lib.api.observe_property)(self.handle, 0, cname.as_ptr(), *format) };
+            let rc = unsafe {
+                (self.lib.api.observe_property)(self.handle, userdata, cname.as_ptr(), *format)
+            };
             if rc < 0 {
                 eprintln!(
                     "[emby-mpv] mpv_observe_property({name}) failed: {}",
@@ -741,16 +769,37 @@ impl<'a> MpvCore<'a> {
         }
     }
 
+    fn loadfile(&self, url: &str) -> Result<i64, MpvError> {
+        let mut result = MpvNode {
+            u: MpvNodeValue { int64: 0 },
+            format: MPV_FORMAT_NONE,
+        };
+        self.command_ret(&["loadfile", url], Some(&mut result))?;
+        // Only success initializes the result and transfers ownership to us.
+        let id = unsafe { loadfile_entry_id(&result) };
+        unsafe { (self.lib.api.free_node_contents)(&mut result) };
+        id.ok_or_else(|| {
+            // Don't leave an untrackable stream playing behind an error.
+            let _ = self.command(&["stop"]);
+            MpvError::from_code("loadfile", -1, "missing playlist entry ID")
+        })
+    }
+
     fn command(&self, args: &[&str]) -> Result<(), MpvError> {
+        self.command_ret(args, None)
+    }
+
+    fn command_ret(&self, args: &[&str], result: Option<&mut MpvNode>) -> Result<(), MpvError> {
         let mut owned = Vec::with_capacity(args.len());
         for arg in args {
             owned.push(cstring("command argument", arg)?);
         }
         let mut pointers: Vec<*const c_char> = owned.iter().map(|arg| arg.as_ptr()).collect();
         pointers.push(std::ptr::null());
-        let rc = unsafe { (self.lib.api.command)(self.handle, pointers.as_ptr()) };
+        let result = result.map_or(std::ptr::null_mut(), |node| node as *mut MpvNode);
+        let rc = unsafe { (self.lib.api.command_ret)(self.handle, pointers.as_ptr(), result) };
         if rc < 0 {
-            Err(self.failure("mpv_command", rc))
+            Err(self.failure("mpv_command_ret", rc))
         } else {
             Ok(())
         }
@@ -791,6 +840,7 @@ impl<'a> MpvCore<'a> {
         }
         Some(EventFrame {
             id: event.event_id,
+            userdata: event.reply_userdata,
             data: event.data,
         })
     }
@@ -821,6 +871,29 @@ impl Drop for MpvCore<'_> {
     }
 }
 
+/// # Safety
+/// `node` must be a live libmpv command result, including all map storage.
+unsafe fn loadfile_entry_id(node: &MpvNode) -> Option<i64> {
+    if node.format != MPV_FORMAT_NODE_MAP {
+        return None;
+    }
+    let map = unsafe { node.u.list.as_ref()? };
+    if map.keys.is_null() || map.values.is_null() {
+        return None;
+    }
+    for index in 0..map.num {
+        let key = unsafe { *map.keys.add(index as usize) };
+        if !key.is_null() && unsafe { CStr::from_ptr(key) }.to_bytes() == b"playlist_entry_id" {
+            let value = unsafe { &*map.values.add(index as usize) };
+            if value.format == MPV_FORMAT_INT64 {
+                let id = unsafe { value.u.int64 };
+                return (id > 0).then_some(id);
+            }
+        }
+    }
+    None
+}
+
 fn cstring(context: &'static str, value: &str) -> Result<CString, MpvError> {
     CString::new(value).map_err(|_| MpvError::InteriorNul { context })
 }
@@ -828,6 +901,52 @@ fn cstring(context: &'static str, value: &str) -> Result<CString, MpvError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loadfile_id_comes_from_the_named_int64_result() {
+        let mut keys = [
+            c"other".as_ptr().cast_mut(),
+            c"playlist_entry_id".as_ptr().cast_mut(),
+        ];
+        let values = [1_i64, i64::MAX].map(|id| MpvNode {
+            u: MpvNodeValue { int64: id },
+            format: MPV_FORMAT_INT64,
+        });
+        let map = MpvNodeList {
+            num: 2,
+            keys: keys.as_mut_ptr(),
+            values: values.as_ptr().cast_mut(),
+        };
+        let result = MpvNode {
+            u: MpvNodeValue {
+                list: &map as *const MpvNodeList as *mut MpvNodeList,
+            },
+            format: MPV_FORMAT_NODE_MAP,
+        };
+        assert_eq!(unsafe { loadfile_entry_id(&result) }, Some(i64::MAX));
+        let invalid_values = [
+            MpvNode {
+                u: MpvNodeValue { int64: 1 },
+                format: MPV_FORMAT_INT64,
+            },
+            MpvNode {
+                u: MpvNodeValue { int64: i64::MAX },
+                format: MPV_FORMAT_NONE,
+            },
+        ];
+        let invalid_map = MpvNodeList {
+            num: 2,
+            keys: keys.as_mut_ptr(),
+            values: invalid_values.as_ptr().cast_mut(),
+        };
+        let invalid_result = MpvNode {
+            u: MpvNodeValue {
+                list: &invalid_map as *const MpvNodeList as *mut MpvNodeList,
+            },
+            format: MPV_FORMAT_NODE_MAP,
+        };
+        assert_eq!(unsafe { loadfile_entry_id(&invalid_result) }, None);
+    }
 
     #[test]
     fn truthy_parsing_matches_mpv_flags() {

@@ -326,7 +326,7 @@ export function IdentifyDialog({
   const [error, setError] = useState<string | null>(null);
   const [replaceImages, setReplaceImages] = useState(true);
   useRestoreFocus();
-  const searchedRef = useRef(false);
+  const mounted = useRef(false);
   const searchGeneration = useRef(0);
   const applyingRef = useRef(false);
 
@@ -340,7 +340,11 @@ export function IdentifyDialog({
       setError("请输入名称后再搜索。");
       return;
     }
+    if (applyingRef.current) return;
     setSearching(true);
+    setResults([]);
+    setImages([]);
+    setSelected(-1);
     setError(null);
     const generation = ++searchGeneration.current;
     try {
@@ -350,7 +354,7 @@ export function IdentifyDialog({
         name: trimmed,
         productionYear: Number(year) || null,
       });
-      if (generation !== searchGeneration.current) return;
+      if (!mounted.current || generation !== searchGeneration.current) return;
       // Official Identify stamps the searched item's type onto every provider
       // result before Apply; provider results leave it empty.
       const next = found.map((result) => ({ ...result, Type: item.type }));
@@ -378,16 +382,25 @@ export function IdentifyDialog({
   };
 
   useEffect(() => {
-    if (searchedRef.current) return;
-    searchedRef.current = true;
-    void runSearch();
+    mounted.current = true;
+    // Defer until after StrictMode's setup/cleanup replay. Do not request
+    // provider images for a dialog that closed while the search was running.
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) void runSearch();
+    });
+    return () => {
+      cancelled = true;
+      mounted.current = false;
+      searchGeneration.current++;
+    };
     // The dialog opens once per item; only the initial search is automatic.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id]);
 
   const apply = async () => {
     const result = results[selected];
-    if (!result || applyingRef.current) return;
+    if (searching || !result || applyingRef.current) return;
     applyingRef.current = true;
     setApplying(true);
     setError(null);
@@ -397,7 +410,7 @@ export function IdentifyDialog({
         result,
         replaceAllImages: replaceImages,
       });
-      onApplied();
+      if (mounted.current) onApplied();
     } catch (reason: unknown) {
       applyingRef.current = false;
       setError(describeEmbyError(reason, "应用识别结果失败，请稍后重试。"));
@@ -520,7 +533,7 @@ export function IdentifyDialog({
           <button
             type="button"
             className="button button--primary"
-            disabled={selected < 0 || applying}
+            disabled={searching || selected < 0 || applying}
             onClick={() => void apply()}
           >
             {applying ? "应用中…" : "应用"}

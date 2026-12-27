@@ -23,6 +23,7 @@ import {
   sendOverlayAction,
   setOverlayExpanded,
   setOverlayInteractive,
+  type OverlayRect,
 } from "./bridge";
 import { OverlayIcon } from "./icons";
 import "./overlay.css";
@@ -218,22 +219,16 @@ function Slider({
   // One commit per gesture: the pointerup commit must not be repeated by the
   // blur that happens when the user clicks elsewhere a moment later.
   const dirtyRef = useRef(false);
-  const lastCommittedRef = useRef<number | null>(null);
-
-  const commit = (input: HTMLInputElement) => {
-    const next = Number(input.value);
-    lastCommittedRef.current = next;
-    dirtyRef.current = false;
-    onCommit(next);
-  };
+  useEffect(() => {
+    if (disabled) dirtyRef.current = false;
+  }, [disabled]);
 
   const commitIfDirty = (input: HTMLInputElement) => {
+    // Deduplicate release/blur, not the value: playback can have moved on
+    // since a previous gesture sought to exactly the same second.
     if (!dirtyRef.current) return;
-    if (lastCommittedRef.current === Number(input.value)) {
-      dirtyRef.current = false;
-      return;
-    }
-    commit(input);
+    dirtyRef.current = false;
+    if (!input.disabled) onCommit(Number(input.value));
   };
 
   return (
@@ -335,6 +330,9 @@ export default function Overlay() {
   const autoHideTimerRef = useRef<number | null>(null);
   const autoHideAllowedRef = useRef(false);
   const lastInteractiveRef = useRef<boolean | null>(null);
+  const errorCardRef = useRef<HTMLDivElement | null>(null);
+  const seekRef = useRef<HTMLDivElement | null>(null);
+  const sendIdRef = useRef(0);
   const seekDraftRef = useRef<number | null>(null);
   const seekHoldRef = useRef<number | null>(null);
   const volumeHoldRef = useRef<number | null>(null);
@@ -353,6 +351,7 @@ export default function Overlay() {
     clearAutoHide();
     if (!visibleRef.current) return;
     visibleRef.current = false;
+    setSeekHover(null);
     setVisible(false);
   }, [clearAutoHide]);
 
@@ -388,12 +387,13 @@ export default function Overlay() {
         setSnapshot((previous) => applyPreviewAction(previous, action));
         return;
       }
+      const id = ++sendIdRef.current;
       void sendOverlayAction(action)
         .then(() => {
-          // Delivered: clear a previous failure hint (no-op when already clear).
-          setSendError(null);
+          if (id === sendIdRef.current) setSendError(null);
         })
         .catch((reason) => {
+          if (id !== sendIdRef.current) return;
           console.warn("[overlay] could not forward the player action", reason);
           // Real-machine diagnosis: without a visible hint a dropped IPC looks
           // exactly like a button that does not work.
@@ -402,6 +402,16 @@ export default function Overlay() {
     },
     [desktop, wake],
   );
+
+  const clearHolds = useCallback(() => {
+    if (seekHoldRef.current !== null) window.clearTimeout(seekHoldRef.current);
+    if (volumeHoldRef.current !== null) window.clearTimeout(volumeHoldRef.current);
+    seekHoldRef.current = null;
+    volumeHoldRef.current = null;
+    seekDraftRef.current = null;
+    lastVolumeSentRef.current = null;
+  }, []);
+  useEffect(() => clearHolds, [clearHolds]);
 
   // ---- unified player state ------------------------------------------------
   // One subscription, one ordering latch: the player page broadcasts snapshot,
@@ -413,10 +423,25 @@ export default function Overlay() {
     let lastStamp = 0;
     let stop: (() => void) | null = null;
     void onOverlayState((state) => {
-      if (state.stamp <= lastStamp) return;
+      if (disposed || state.stamp <= lastStamp) return;
       lastStamp = state.stamp;
-      // `snapshot: null` is the teardown signal: the player left and the
-      // controls must not keep the previous item's time/tracks on screen.
+      // The controls webview outlives the player. Closing the menu also
+      // releases stats demand and restores the collapsed native region.
+      if (state.snapshot === null) {
+        setMenu(null);
+        setSeekHover(null);
+        clearHolds();
+        setSeekDraft(null);
+        setVolumeDraft(null);
+        // A failed open can have no snapshot either. Keep its error below.
+        if (state.meta === null && state.error === null) {
+          sendIdRef.current += 1;
+          setSendError(null);
+          clearAutoHide();
+        }
+      } else if (snapshotRef.current === null) {
+        wake();
+      }
       snapshotRef.current = state.snapshot;
       setSnapshot(state.snapshot);
       setMeta(state.meta);
@@ -438,15 +463,9 @@ export default function Overlay() {
       disposed = true;
       stop?.();
     };
-  }, [desktop]);
+  }, [desktop, clearHolds, clearAutoHide, wake]);
 
   // ---- window geometry -----------------------------------------------------
-  useEffect(() => {
-    if (!desktop) return;
-    void setOverlayExpanded(expanded).catch((reason) => {
-      console.warn("[overlay] could not expand/collapse the overlay window", reason);
-    });
-  }, [desktop, expanded]);
 
   useEffect(() => {
     if (!desktop) return;
@@ -471,6 +490,7 @@ export default function Overlay() {
         window.clearTimeout(autoHideTimerRef.current);
         autoHideTimerRef.current = null;
       }
+      lastInteractiveRef.current = null;
       void setOverlayInteractive(false).catch(() => {
         // The window is closing; nothing left to report.
       });
@@ -484,6 +504,7 @@ export default function Overlay() {
     const onActivity = () => wake();
     const onVisibility = () => {
       if (document.visibilityState === "visible") wake();
+      else setSeekHover(null);
     };
     window.addEventListener("pointermove", onActivity, { passive: true });
     window.addEventListener("pointerdown", onActivity, true);
@@ -548,7 +569,14 @@ export default function Overlay() {
   const muted = snapshot?.muted ?? false;
   const hasMedia =
     snapshot !== null && status !== "idle" && status !== "error";
-  const canSeek = snapshot !== null && duration > 0 && status !== "idle" && status !== "error";
+  const canSeek = hasMedia && duration > 0;
+  // A failed open may have no snapshot; a failed seek may still be playing.
+  const errorMessage = playerError || (status === "error" ? snapshot?.error || "播放错误" : null);
+  const displayError = errorMessage ?? sendError;
+  const showPreview = visible && canSeek && menu === null && seekHover !== null;
+  useEffect(() => {
+    if (!canSeek) setSeekHover(null);
+  }, [canSeek]);
   // Track menus only make sense once mpv has read the file.
   const tracksReady = hasMedia && status !== "loading";
 
@@ -571,7 +599,7 @@ export default function Overlay() {
       ? introEnd
       : null;
   const autoHideAllowed =
-    status === "playing" && !buffering && menu === null && skipIntroTarget === null;
+    status === "playing" && !buffering && !expanded && !errorMessage && skipIntroTarget === null;
 
   useEffect(() => {
     autoHideAllowedRef.current = autoHideAllowed;
@@ -579,21 +607,58 @@ export default function Overlay() {
   }, [autoHideAllowed, scheduleAutoHide]);
 
   useEffect(() => {
-    if (skipIntroTarget !== null) wake();
-  }, [skipIntroTarget, wake]);
+    if (!desktop) return;
+    let frame = 0;
+    let lastGeometry = "";
+    const updateRegion = () => {
+      if (frame !== 0) window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        const rects: OverlayRect[] = [];
+        if (showPreview && seekRef.current) {
+          const seek = seekRef.current.getBoundingClientRect();
+          // The bubble moves within this fixed 27px band. Its native region
+          // does not need an IPC update for each pointer position.
+          rects.push({ x: 0, y: seek.top - 27, w: window.innerWidth, h: 27 });
+        }
+        if (errorMessage && errorCardRef.current) {
+          const card = errorCardRef.current.getBoundingClientRect();
+          rects.push({ x: card.left, y: card.top, w: card.width, h: card.height });
+        }
+        const key = JSON.stringify([expanded, rects]);
+        if (key === lastGeometry) return;
+        lastGeometry = key;
+        void setOverlayExpanded(expanded, rects).catch((reason) => {
+          console.warn("[overlay] could not update the exposed region", reason);
+        });
+      });
+    };
+    updateRegion();
+    const observer = errorMessage && errorCardRef.current
+      ? new ResizeObserver(updateRegion)
+      : null;
+    if (observer && errorCardRef.current) observer.observe(errorCardRef.current);
+    window.addEventListener("resize", updateRegion);
+    return () => {
+      if (frame !== 0) window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener("resize", updateRegion);
+    };
+  }, [desktop, expanded, errorMessage, showPreview]);
+
+  useEffect(() => {
+    if (errorMessage) {
+      setMenu(null);
+      setSeekHover(null);
+    }
+    if (errorMessage || skipIntroTarget !== null) wake();
+  }, [errorMessage, skipIntroTarget, wake]);
   const selectedAudio = snapshot?.audioTracks.find((track) => track.selected);
   const audioTitle = selectedAudio ? trackLabel(selectedAudio, "音轨").title : "默认";
   const selectedSubtitle = snapshot?.subtitleTracks.find((track) => track.selected);
   const subtitleTitle = selectedSubtitle
     ? trackLabel(selectedSubtitle, "字幕").title
     : "关闭";
-  // A failure from the player page (player_open, seek, pause) is a real error
-  // even when mpv itself still reports "playing": the native video window
-  // covers the main window's own error text, so this is the only place the user
-  // can see it. `sendError` is local (an action could not be delivered) and is
-  // shown too, but it has no retry because the player never heard about it.
-  const errorMessage =
-    playerError ?? (status === "error" ? snapshot?.error ?? "播放错误" : null);
   const options = useMemo(
     () => trackOptions(menu === "audio" || menu === "subtitle" ? menu : null, snapshot),
     [menu, snapshot],
@@ -632,28 +697,33 @@ export default function Overlay() {
 
   // ---- slider plumbing -----------------------------------------------------
   const trackSeekHover = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!(duration > 0)) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const x = Math.min(rect.width, Math.max(0, event.clientX - rect.left));
-    const seconds = (x / rect.width) * duration;
+    // The seek row spans the viewport. Don't measure a moving bubble or
+    // force layout of the range on every pointer event.
+    const width = window.innerWidth;
+    if (!canSeek || menu !== null || width <= 0) return;
+    const x = Math.min(width, Math.max(0, event.clientX));
+    const seconds = (x / width) * duration;
     const onTick = chapters.find(
-      (chapter) => Math.abs((chapter.seconds / duration) * rect.width - x) < 8,
+      (chapter) => Math.abs((chapter.seconds / duration) * width - x) < 8,
     );
     const time = formatTime(seconds);
     setSeekHover({
-      left: Math.min(rect.width - 34, Math.max(34, x)),
+      left: Math.min(width - 34, Math.max(34, x)),
       label: onTick && onTick.seconds > 0 ? `${onTick.title} · ${time}` : time,
     });
   };
 
   const updateSeekDraft = (value: number | null) => {
+    // A previous commit's hold must not clear a new drag mid-gesture.
+    if (seekHoldRef.current !== null) {
+      window.clearTimeout(seekHoldRef.current);
+      seekHoldRef.current = null;
+    }
     seekDraftRef.current = value;
     setSeekDraft(value);
   };
 
   const holdSeek = (value: number) => {
-    if (seekHoldRef.current !== null) window.clearTimeout(seekHoldRef.current);
     updateSeekDraft(value);
     seekHoldRef.current = window.setTimeout(() => {
       seekHoldRef.current = null;
@@ -686,23 +756,22 @@ export default function Overlay() {
     }, VOLUME_HOLD_MS);
   };
 
-  useEffect(() => {
-    return () => {
-      if (seekHoldRef.current !== null) window.clearTimeout(seekHoldRef.current);
-      if (volumeHoldRef.current !== null) window.clearTimeout(volumeHoldRef.current);
-    };
-  }, []);
-
   // ---- interactions --------------------------------------------------------
   const toggleMenu = (kind: "audio" | "subtitle" | "chapters" | "info") => {
     wake();
+    setSeekHover(null);
     setMenu((current) => (current === kind ? null : kind));
+  };
+
+  const closeMenu = () => {
+    setSeekHover(null);
+    setMenu(null);
   };
 
   const selectTrack = (option: TrackOption) => {
     if (menu !== "audio" && menu !== "subtitle") return;
     send({ type: "set-track", kind: menu, id: option.id });
-    setMenu(null);
+    closeMenu();
   };
 
   /** A press on the empty strip above the bar closes the popover (Plex-like). */
@@ -711,7 +780,7 @@ export default function Overlay() {
     const target = event.target;
     if (target instanceof Element && target.closest(".ov-menu")) return;
     event.preventDefault();
-    setMenu(null);
+    closeMenu();
   };
 
   const handleDragStart = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -754,7 +823,7 @@ export default function Overlay() {
       if (event.key === "Escape") {
         if (menu !== null) {
           event.preventDefault();
-          setMenu(null);
+          closeMenu();
           return;
         }
         event.preventDefault();
@@ -813,7 +882,6 @@ export default function Overlay() {
           ? "播放信息"
           : "字幕";
   const chapters = meta?.chapters ?? [];
-  const displayError = errorMessage ?? sendError;
   const timeText =
     duration > 0 ? `${formatTime(boundedPosition)} / ${formatTime(duration)}` : null;
   // The player page owns the wording ("播放结束，正在播放下一集…"): the same line
@@ -865,8 +933,8 @@ export default function Overlay() {
                 className="ov-menu__close"
                 type="button"
                 data-no-drag="true"
-                onPointerDown={actionPointerDown(() => setMenu(null))}
-                onKeyDown={actionKeyDown(() => setMenu(null))}
+                onPointerDown={actionPointerDown(closeMenu)}
+                onKeyDown={actionKeyDown(closeMenu)}
                 onClick={swallowClick}
                 aria-label={`关闭${menuLabel}菜单`}
               >
@@ -900,11 +968,11 @@ export default function Overlay() {
                       data-no-drag="true"
                       onPointerDown={actionPointerDown(() => {
                         send({ type: "seek", seconds: chapter.seconds });
-                        setMenu(null);
+                        closeMenu();
                       })}
                       onKeyDown={actionKeyDown(() => {
                         send({ type: "seek", seconds: chapter.seconds });
-                        setMenu(null);
+                        closeMenu();
                       })}
                       onClick={swallowClick}
                     >
@@ -1009,7 +1077,7 @@ export default function Overlay() {
       </div>
 
       {errorMessage && (
-        <div className="ov-error-card" role="alert">
+        <div ref={errorCardRef} className="ov-error-card" role="alert">
           <span className="ov-error-card__title">无法打开媒体</span>
           <span className="ov-error-card__detail">{errorMessage}</span>
           <button
@@ -1058,12 +1126,19 @@ export default function Overlay() {
         <div className="ov-bar__band" aria-hidden="true" />
 
         <div
+          ref={seekRef}
           className="ov-seek"
+          onPointerEnter={trackSeekHover}
           onPointerMove={trackSeekHover}
           onPointerLeave={() => setSeekHover(null)}
+          onPointerCancel={() => setSeekHover(null)}
         >
-          {seekHover && (
-            <span className="ov-seek__bubble" style={{ left: `${seekHover.left}px` }} aria-hidden="true">
+          {showPreview && (
+            <span
+              className="ov-seek__bubble"
+              style={{ "--ov-preview-x": `${seekHover.left}px` } as CSSProperties}
+              aria-hidden="true"
+            >
               {seekHover.label}
             </span>
           )}

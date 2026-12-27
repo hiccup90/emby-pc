@@ -1,8 +1,13 @@
 import type { PlaybackChapter, PlaybackIntro, PlaybackMeta } from "../player/contract";
-import type { EmbyChapter, EmbyItem, EmbyMediaStream } from "./contract";
+import type { EmbyChapter, EmbyItem, EmbyMediaStream, EmbySession } from "./contract";
 import { recallIntro, rememberIntro } from "./introCache";
 
 const TICKS_PER_SECOND = 10_000_000;
+
+/** Item ids are unique only within a server; preferences also belong to a user. */
+export function sessionItemScope(session: EmbySession, itemId: string): string {
+  return JSON.stringify([session.serverUrl, session.userId, itemId]);
+}
 
 function ticksToSeconds(ticks: number | null | undefined): number {
   if (typeof ticks !== "number" || !Number.isFinite(ticks) || ticks <= 0) return 0;
@@ -18,10 +23,6 @@ export function formatRuntimeTicks(ticks: number | null | undefined): string {
   return minutes > 0 ? `${hours} 小时 ${minutes} 分` : `${hours} 小时`;
 }
 
-/** Resume point in seconds; 0 when the item has no saved progress. */
-export function itemStartSeconds(item: Pick<EmbyItem, "userData">): number {
-  return ticksToSeconds(item.userData?.playbackPositionTicks);
-}
 
 export function itemProgress(item: EmbyItem): number {
   const position = item.userData?.playbackPositionTicks;
@@ -167,16 +168,21 @@ export function introSegment(
  * an intro marker, the range this item reported earlier is used instead — the
  * server drops those markers when it probes a strm source (`introCache`).
  */
-export function playbackMeta(item: EmbyItem, chapters?: EmbyChapter[]): PlaybackMeta {
+export function playbackMeta(
+  item: EmbyItem,
+  chapters: EmbyChapter[] | undefined,
+  session: EmbySession,
+): PlaybackMeta {
+  const introScope = sessionItemScope(session, item.id);
   const source = chapters && chapters.length > 0 ? chapters : item.chapters;
   const intro = introSegment(source);
   if (intro) {
-    rememberIntro(item.id, intro);
+    rememberIntro(introScope, intro);
   }
   return {
     ...itemPlaybackMeta(item),
     chapters: playbackChapters(source),
-    intro: intro ?? recallIntro(item.id) ?? undefined,
+    intro: intro ?? recallIntro(introScope) ?? undefined,
   };
 }
 

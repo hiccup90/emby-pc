@@ -289,9 +289,8 @@ export async function embyPlaybackTarget(
   itemId: string,
   startSeconds?: number,
 ): Promise<EmbyPlaybackTarget> {
-  // Supplying the known resume point avoids a second DETAIL_FIELDS request in
-  // the Rust client. Omitting it keeps the server-side lookup for callers that
-  // do not have the item's UserData.
+  // The backend already reads the current item before PlaybackInfo. Override
+  // its fresh resume position only for an explicit restart or seek.
   return invokeEmby<EmbyPlaybackTarget>("emby_playback_target", {
     req: startSeconds === undefined ? { itemId } : { itemId, startSeconds },
   });

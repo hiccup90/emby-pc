@@ -170,6 +170,9 @@ pub struct PlayerService {
     /// Set when a fullscreen toggle hid the video and a re-sync is owed.
     resync_pending: AtomicBool,
     shutdown_started: AtomicBool,
+    /// Serializes open/stop/rebuild transitions without holding the session
+    /// mutex through callbacks or bounded worker shutdown.
+    session_transition: Mutex<()>,
     /// `Some` only when `EMBY_MPV_LOG` was set at startup.
     log_path: Option<PathBuf>,
     /// App config directory; holds the optional user `mpv.conf`.
@@ -197,6 +200,7 @@ impl PlayerService {
             last_sync: Mutex::new(None),
             resync_pending: AtomicBool::new(false),
             shutdown_started: AtomicBool::new(false),
+            session_transition: Mutex::new(()),
             log_path: mpv_log_path(),
             config_dir,
             settings,
@@ -235,15 +239,14 @@ impl PlayerService {
 
         // Only the session-level part of the settings matters here. Page size
         // and autoplay are read per request and must not interrupt playback.
-        //
-        // Explicit scope instead of leaning on temporary-drop order: this runs
-        // on an `(async)` command path, and "the guard happens to be a temporary
-        // that dies at the end of the statement" is too subtle a reason for a
-        // lock to be free before the blocking `rebuild_session` below.
-        let live = { self.lock_session_key().clone() };
-        let quality_changed = live.is_some_and(|live| live.quality != settings.video_quality);
+        let _transition = self.lock_transition();
+        let quality_changed = {
+            let slot = self.lock_session();
+            let live = self.lock_session_key().clone();
+            slot.is_some() && live.is_some_and(|live| live.quality != settings.video_quality)
+        };
         if quality_changed {
-            self.rebuild_session(&format!("quality changed to {:?}", settings.video_quality));
+            self.rebuild_session_locked(&format!("quality changed to {:?}", settings.video_quality));
         }
         Ok(settings)
     }
@@ -284,6 +287,12 @@ impl PlayerService {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    fn lock_transition(&self) -> MutexGuard<'_, ()> {
+        self.session_transition
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
     fn lock_session(&self) -> MutexGuard<'_, Option<PlayerSession>> {
         self.session
             .lock()
@@ -312,6 +321,12 @@ impl PlayerService {
                     "player_open: native video host is unavailable (Windows-only embedding)",
                 )
             })?;
+        if self.hub.has_worker() {
+            return Err(player_error(
+                PlayerErrorReason::WorkerGone,
+                "player_open: the previous mpv worker is still releasing the video host; retry shortly",
+            ));
+        }
         // DLL errors must be synchronous so `player_open` can show them.
         let library =
             MpvLibrary::load().map_err(|err| PlayerCommandError::from_mpv("player_open", err))?;
@@ -344,7 +359,7 @@ impl PlayerService {
     /// normally terminates in tens of milliseconds). It is called from
     /// `save_settings`, so it must not run on a thread that owns a window —
     /// see the note in `settings_set` about making that command `(async)`.
-    fn rebuild_session(&self, reason: &str) -> bool {
+    fn rebuild_session_locked(&self, reason: &str) -> bool {
         // Take the session out and release the lock *before* waiting: mpv's
         // shutdown is bounded but not instant, and holding the session mutex
         // across it would queue every control command behind a settings save.
@@ -357,10 +372,13 @@ impl PlayerService {
             return false;
         };
         eprintln!("[player] recreating mpv session: {reason}");
+        // Notify only after dropping the service session mutex; sinks may
+        // synchronously perform work of their own.
+        running.retire();
         if !running.shutdown(SHUTDOWN_TIMEOUT) {
             eprintln!(
                 "[player] previous mpv session did not stop within {SHUTDOWN_TIMEOUT:?}; \
-                 it is detached and the new session starts anyway"
+                 it is detached; its worker still reserves the video host"
             );
         }
         true
@@ -388,42 +406,50 @@ impl PlayerService {
         let key = SessionKey {
             quality: self.current_settings().video_quality,
         };
-        let open_generation = self.open_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let open_generation;
         let cancel = Arc::new(AtomicBool::new(false));
 
         let reply = {
+            let _transition = self.lock_transition();
+            // Generation order must match the serialized worker command order.
+            open_generation = self.open_generation.fetch_add(1, Ordering::SeqCst) + 1;
             let mut session = self.lock_session();
             // Re-check under the session lock: `shutdown` may have completed
             // between the flag check above and here, and must not be raced by a
             // freshly spawned worker targeting a destroyed host window.
             if self.shutdown_started.load(Ordering::SeqCst) {
                 return Err(player_error(
-                PlayerErrorReason::ShuttingDown,
-                "player_open: the application is shutting down",
-            ));
+                    PlayerErrorReason::ShuttingDown,
+                    "player_open: the application is shutting down",
+                ));
             }
             // mpv options are fixed before `mpv_initialize()`, so a request that
             // needs different ones can only be served by a new session. The
             // change is logged by `spawn_session` above; nothing is rebuilt
             // when the key is unchanged.
-            // The retire-and-respawn pair stays under the session lock on
+            // The retire-and-respawn pair stays under the transition lock on
             // purpose: releasing it between the two would let a concurrent open
             // spawn a second worker for the same host window. This only runs on
             // a real configuration change, never on an ordinary open.
             if session.is_some() && self.lock_session_key().as_ref() != Some(&key) {
                 let running = session.take();
                 *self.lock_session_key() = None;
+                drop(session);
                 if let Some(mut running) = running {
+                    // The callback is outside the session mutex. The transition
+                    // mutex still excludes opens until the host is released.
+                    running.retire();
                     eprintln!(
                         "[player] open: recreating the mpv session for the requested quality"
                     );
                     if !running.shutdown(SHUTDOWN_TIMEOUT) {
                         eprintln!(
                             "[player] previous mpv session did not stop within \
-                             {SHUTDOWN_TIMEOUT:?}; detaching it and starting a new one"
+                             {SHUTDOWN_TIMEOUT:?}; detaching it; its worker still reserves the video host"
                         );
                     }
                 }
+                session = self.lock_session();
             }
             if session.is_none() {
                 *session = Some(self.spawn_session(key)?);
@@ -441,8 +467,12 @@ impl PlayerService {
                 });
             if let Err(err) = send_result {
                 eprintln!("[player] open: mpv thread is gone ({err}); dropping the session");
-                *session = None;
+                let failed = session.take();
                 *self.lock_session_key() = None;
+                drop(session);
+                if let Some(failed) = failed {
+                    failed.retire();
+                }
                 return Err(player_error(
                     PlayerErrorReason::WorkerGone,
                     format!("player_open: mpv worker is not running ({err}); retry the open"),
@@ -581,18 +611,20 @@ impl PlayerService {
         // `video_sync`), so the native window must go away even if the worker
         // is already gone or never started.
         self.hide_video();
-        if let Some(active) = self.lock_session().as_ref() {
-            // Best effort: if the worker already died the idle snapshot below
-            // still puts the UI back into a sane state.
-            let _ = active.send(PlayerCommand::Stop);
-        }
+        let _transition = self.lock_transition();
+        let sent = self
+            .lock_session()
+            .as_ref()
+            .is_some_and(|active| active.send(PlayerCommand::Stop).is_ok());
         // The idle shape is owned by the crate that also owns the state machine
         // (`SnapshotAssembler::idle_snapshot`), so this cannot drift from
         // `reset_to_idle` when a field is added. Only the desired volume/mute
         // are carried over: stopping must not make the bar jump to 100 %.
-        let desired = *self.lock_desired();
-        let idle = SnapshotAssembler::idle_snapshot(desired.volume, desired.muted);
-        self.hub.publish(idle);
+        if !sent {
+            let desired = *self.lock_desired();
+            let idle = SnapshotAssembler::idle_snapshot(desired.volume, desired.muted);
+            self.hub.publish(idle);
+        }
         Ok(())
     }
 
@@ -747,8 +779,13 @@ impl PlayerService {
         if self.shutdown_started.swap(true, Ordering::SeqCst) {
             return;
         }
-        let session = self.lock_session().take();
-        *self.lock_session_key() = None;
+        let _transition = self.lock_transition();
+        let session = {
+            let mut slot = self.lock_session();
+            let session = slot.take();
+            *self.lock_session_key() = None;
+            session
+        };
         let mut clean = true;
         if let Some(mut session) = session {
             clean = session.shutdown(SHUTDOWN_TIMEOUT);
@@ -762,7 +799,9 @@ impl PlayerService {
                 );
             }
         }
-        if clean {
+        // A previous rebuild may already have detached a timed-out worker.
+        // Its host lease outlives the session slot until terminate_destroy returns.
+        if clean && !self.hub.has_worker() {
             if let Some(host) = &self.host {
                 host.destroy();
             }

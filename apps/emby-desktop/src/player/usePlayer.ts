@@ -86,6 +86,7 @@ export function usePlayer() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const mountedRef = useRef(true);
   const lastSeqRef = useRef(-1);
+  const openIdRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -151,6 +152,7 @@ export function usePlayer() {
 
   const open = useCallback(
     async (rawUrl: string, startSeconds = 0): Promise<boolean> => {
+      const openId = ++openIdRef.current;
       let url: string;
       try {
         url = normalizeSourceUrl(rawUrl);
@@ -173,24 +175,20 @@ export function usePlayer() {
         return true;
       }
 
-      lastSeqRef.current = -1;
+      // SnapshotHub's sequence is monotonic across files and worker rebuilds.
       try {
         const next = await invokePlayerOpen({ url, startSeconds: resumeAt });
-        if (mountedRef.current) {
-          if (next.seq >= lastSeqRef.current) {
-            lastSeqRef.current = next.seq;
-            setSnapshot(next);
-          }
-        }
+        if (!mountedRef.current || openId !== openIdRef.current) return false;
+        acceptSnapshot(next);
         return true;
       } catch (reason) {
-        if (mountedRef.current) {
+        if (mountedRef.current && openId === openIdRef.current) {
           setError(describeError(reason, "无法打开播放地址"));
         }
         return false;
       }
     },
-    [isDesktop],
+    [acceptSnapshot, isDesktop],
   );
 
   const togglePlayback = useCallback(
@@ -316,6 +314,7 @@ export function usePlayer() {
     async (kind: PlayerTrackKind, id: number) => {
       setError(null);
 
+      const openId = openIdRef.current;
       const applySelection = (previous: PlayerSnapshot | null): PlayerSnapshot | null => {
         if (!previous) return previous;
         return {
@@ -335,15 +334,19 @@ export function usePlayer() {
         setSnapshot((previous) =>
           applyPreviewAction(previous, { type: "set-track", kind, id }),
         );
-        return;
+        return true;
       }
 
       try {
         await invokePlayerSetTrack(kind, id);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || openId !== openIdRef.current) return false;
         setSnapshot(applySelection);
+        return true;
       } catch (reason) {
-        if (mountedRef.current) setError(describeError(reason, "切换轨道失败"));
+        if (mountedRef.current && openId === openIdRef.current) {
+          setError(describeError(reason, "切换轨道失败"));
+        }
+        return false;
       }
     },
     [isDesktop],

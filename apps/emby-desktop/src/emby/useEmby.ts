@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { fetchEpisodeRun } from "./episodes";
 import { describeEmbyError, embyItem, embyItems, embyLogin, embyLogout, embyPlaybackTarget, embyResume, embySessionBoot, embySimilar, embyViews, hasTauriRuntime, onEmbySessionEvent, withTimeout, isSessionReason } from "./client";
 import type { EmbyCredentials } from "./client";
 import type {
@@ -229,7 +230,7 @@ export interface EmbyEpisodesState {
 export interface PlaybackLauncher {
   pending: boolean;
   error: string | null;
-  launch: (itemId: string, startSeconds?: number) => Promise<EmbyPlaybackTarget | null>;
+  launch: (itemId: string, startSeconds?: number, signal?: AbortSignal) => Promise<EmbyPlaybackTarget | null>;
   clearError: () => void;
 }
 
@@ -294,6 +295,7 @@ export function useEmbySession(): EmbySessionController {
       ? { status: "booting" }
       : signedOut("none", null, null),
   );
+  const authPending = useRef(false);
   const [loginPending, setLoginPending] = useState(false);
   const [logoutPending, setLogoutPending] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -351,9 +353,9 @@ export function useEmbySession(): EmbySessionController {
           session?.userName ??
           (current.status === "signedOut" ? current.lastUserName : null),
       });
-      setLoginError(null);
-      setLoginPending(false);
-      setLogoutPending(false);
+      setLoginError(event.reason === "storage_error" ? event.message : null);
+      // An explicit logout may still be clearing local credentials. Its
+      // own finally block releases the login/retry guard.
     })
       .then((unlisten) => {
         if (disposed) unlisten();
@@ -369,7 +371,8 @@ export function useEmbySession(): EmbySessionController {
   }, [desktop]);
 
   const retryBoot = useCallback(async (): Promise<void> => {
-    if (!desktop) return;
+    if (!desktop || authPending.current || stateRef.current.status !== "signedOut") return;
+    authPending.current = true;
     const previous = stateRef.current;
     const lastServer = previous.status === "signedOut" ? previous.lastServer : null;
     const lastUserName = previous.status === "signedOut" ? previous.lastUserName : null;
@@ -384,17 +387,21 @@ export function useEmbySession(): EmbySessionController {
         lastServer,
         lastUserName,
       });
+    } finally {
+      authPending.current = false;
     }
   }, [applyBootResult, desktop]);
 
   const signIn = useCallback(
     async (credentials: EmbyCredentials): Promise<boolean> => {
+      if (authPending.current || stateRef.current.status !== "signedOut") return false;
       setLoginError(null);
       if (!hasTauriRuntime()) {
         setLoginError("预览模式：需要 Tauri 桌面环境连接 Emby。");
         return false;
       }
 
+      authPending.current = true;
       setLoginPending(true);
       try {
         const next = await embyLogin(credentials);
@@ -406,6 +413,7 @@ export function useEmbySession(): EmbySessionController {
         );
         return false;
       } finally {
+        authPending.current = false;
         setLoginPending(false);
       }
     },
@@ -413,17 +421,20 @@ export function useEmbySession(): EmbySessionController {
   );
 
   const signOut = useCallback(async (): Promise<void> => {
+    if (authPending.current) return;
+    authPending.current = true;
     setLogoutPending(true);
     const previous = stateRef.current;
     const session = previous.status === "signedIn" ? previous.session : null;
     try {
       if (hasTauriRuntime()) await embyLogout();
-    } catch (reason) {
-      console.warn("[emby] logout failed; clearing the local session anyway", reason);
-    } finally {
       setState(signedOut("none", session?.serverUrl ?? null, session?.userName ?? null));
-      setLoginPending(false);
       setLoginError(null);
+    } catch (reason) {
+      setState(signedOut(sessionReasonFromError(reason), session?.serverUrl ?? null, session?.userName ?? null));
+      setLoginError("未能确认本地登录凭据已删除，重启后可能自动登录。请检查文件权限后重试。");
+    } finally {
+      authPending.current = false;
       setLogoutPending(false);
     }
   }, []);
@@ -958,38 +969,9 @@ export function useEmbySimilar(itemId: string | null, enabled: boolean): EmbySim
   return { items };
 }
 
-const episodeRunCache = new Map<string, Promise<EmbyItem[]>>();
-
-/**
- * One ordered episode run per series, shared by the detail page (list + next
- * episode) and the player (auto-play/previous/next). Both callers used to
- * issue the identical request and cache it separately.
- */
-export function clearEpisodeRunCache(): void {
-  episodeRunCache.clear();
-}
-
-export function fetchEpisodeRun(seriesId: string, force = false): Promise<EmbyItem[]> {
-  if (force) episodeRunCache.delete(seriesId);
-  const cached = episodeRunCache.get(seriesId);
-  if (cached) return cached;
-  const pending = embyItems({
-    parentId: seriesId,
-    includeItemTypes: "Episode",
-    recursive: true,
-    sortBy: "ParentIndexNumber,IndexNumber",
-    limit: 500,
-  }).then((page) => page.items);
-  episodeRunCache.set(seriesId, pending);
-  void pending.catch(() => {
-    if (episodeRunCache.get(seriesId) === pending) episodeRunCache.delete(seriesId);
-  });
-  return pending;
-}
-
 export function useEmbyEpisodes(
   seriesId: string | null,
-  enabled: boolean,
+  session: EmbySession | null,
 ): EmbyEpisodesState {
   const desktop = hasTauriRuntime();
   const [items, setItems] = useState<EmbyLibraryItem[]>([]);
@@ -1007,7 +989,7 @@ export function useEmbyEpisodes(
     if (!sameSeries) setItems([]);
     setError(null);
 
-    if (!seriesId || !enabled || !desktop) {
+    if (!seriesId || !session || !desktop) {
       setLoading(false);
       return;
     }
@@ -1015,7 +997,7 @@ export function useEmbyEpisodes(
     let disposed = false;
     setLoading(true);
 
-    void fetchEpisodeRun(seriesId, reloadToken > 0)
+    void fetchEpisodeRun(session, seriesId, reloadToken > 0)
       .then((items) => {
         if (disposed) return;
         setItems(items.map(plainLibraryItem));
@@ -1030,28 +1012,41 @@ export function useEmbyEpisodes(
     return () => {
       disposed = true;
     };
-  }, [desktop, enabled, reloadToken, seriesId]);
+  }, [desktop, session, reloadToken, seriesId]);
 
   const reload = useCallback(() => setReloadToken((value) => value + 1), []);
 
   return { items, loading, error, reload };
 }
 
-export function usePlaybackLauncher(): PlaybackLauncher {
+export function usePlaybackLauncher(scope: object | null): PlaybackLauncher {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const request = useRef(0);
+
+  // Navigating away (including logout) invalidates the launch, not just its
+  // banner. A slow PlaybackInfo must never reopen the player over a new page.
+  useLayoutEffect(() => {
+    setPending(false);
+    setError(null);
+    return () => { request.current++; };
+  }, [scope]);
 
   const launch = useCallback(
-    async (itemId: string, startSeconds?: number): Promise<EmbyPlaybackTarget | null> => {
+    async (itemId: string, startSeconds?: number, signal?: AbortSignal): Promise<EmbyPlaybackTarget | null> => {
+      const id = ++request.current;
       setPending(true);
       setError(null);
       try {
-        const target = await embyPlaybackTarget(itemId, startSeconds);
+        // Two sequential backend HTTP requests, each with a 15 s timeout.
+        const target = await withTimeout(embyPlaybackTarget(itemId, startSeconds), 35_000);
+        if (id !== request.current || signal?.aborted) return null;
         if (!target.url.trim()) {
           throw new Error("服务器没有返回可播放的直链。");
         }
         return target;
       } catch (reason) {
+        if (id !== request.current || signal?.aborted) return null;
         setError(
           describeEmbyError(
             reason,
@@ -1060,7 +1055,7 @@ export function usePlaybackLauncher(): PlaybackLauncher {
         );
         return null;
       } finally {
-        setPending(false);
+        if (id === request.current) setPending(false);
       }
     },
     [],

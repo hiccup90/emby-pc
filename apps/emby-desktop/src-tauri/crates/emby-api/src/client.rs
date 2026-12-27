@@ -24,7 +24,7 @@ use crate::model::{
 };
 use crate::report::{ReportBody, ReportEvent};
 use crate::ticks::ticks_to_seconds;
-use crate::url::{absolutize, build_url, redact_url, with_api_key};
+use crate::url::{absolutize, build_url, redact_url, same_origin, with_api_key};
 
 /// Timeout for normal API requests.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -48,6 +48,16 @@ const DETAIL_FIELDS: &str =
 /// works for plain-http tests and for https in the desktop build.
 pub fn default_http_client() -> ApiResult<Client> {
     Client::builder()
+        // reqwest strips standard Authorization on cross-origin redirects, but
+        // not the custom Emby headers. A 307/308 can also replay a login body.
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let origin = attempt.url().origin();
+            if attempt.previous().first().is_some_and(|url| url.origin() == origin) {
+                reqwest::redirect::Policy::default().redirect(attempt)
+            } else {
+                attempt.stop()
+            }
+        }))
         .timeout(DEFAULT_TIMEOUT)
         .user_agent(format!("{CLIENT_NAME}/{CLIENT_VERSION}"))
         .build()
@@ -597,13 +607,13 @@ impl EmbyClient {
     ///    `/Videos/{id}/stream?static=true` fallback is built.
     /// 4. Chapters come from the media source, or from the item read when the
     ///    source list lost its intro markers (`playback_chapters`). The URL is
-    ///    made absolute and gets `api_key` (the player does not inject headers).
+    ///    made absolute; only same-origin streams get the Emby `api_key`.
     pub async fn playback_target(
         &self,
         user_id: &str,
         req: &EmbyPlaybackRequest,
     ) -> ApiResult<EmbyPlaybackTarget> {
-        let token = self.token()?.to_string();
+        let token = self.token()?;
         let item_id = required_item_id(&req.item_id)?.to_string();
 
         // Read the item before `PlaybackInfo`. Emby probes a strm media source
@@ -666,7 +676,11 @@ impl EmbyClient {
                 )?
             }
         };
-        let url = with_api_key(&raw_url, &token);
+        let url = if same_origin(&self.server_url, &raw_url) {
+            with_api_key(&raw_url, token)
+        } else {
+            raw_url
+        };
 
         let play_session_id = source
             .play_session_id
@@ -775,6 +789,11 @@ impl EmbyClient {
             .await
             .map_err(|err| transport_error(err, timeout, url))?;
         let status = response.status();
+        if status.is_redirection() && response.headers().contains_key(reqwest::header::LOCATION) {
+            return Err(ApiError::invalid_input(
+                "为保护登录信息，已停止服务器重定向。请直接填写跳转后的 Emby 服务器地址。",
+            ));
+        }
         if !status.is_success() {
             // Do not download an error page just to discard it. The status is
             // all the caller maps on; the body is not part of the contract.
@@ -960,7 +979,20 @@ mod tests {
 
     /// Reads one request off `stream` and answers it with `body`.
     fn answer_mock_request(stream: &mut std::net::TcpStream, body: &'static str) -> String {
-        use std::io::{Read, Write};
+        use std::io::Write;
+
+        let request = read_mock_request(stream);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(response.as_bytes()).expect("write response");
+        request
+    }
+
+    fn read_mock_request(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
 
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -1000,14 +1032,6 @@ mod tests {
             request.extend_from_slice(&chunk[..read]);
         }
 
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        stream
-            .write_all(response.as_bytes())
-            .expect("write response");
         String::from_utf8(request).expect("utf-8 request")
     }
 
@@ -1019,6 +1043,35 @@ mod tests {
             "Test",
             "test-token",
         )
+    }
+
+    #[tokio::test]
+    async fn api_follows_local_paths_but_stops_before_cross_origin_redirects() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let external = format!("http://{}/elsewhere?private=1", other.local_addr().unwrap());
+        let requests = std::thread::spawn(move || {
+            for target in ["/local", external.as_str()] {
+                let (mut stream, _) = server.accept().unwrap();
+                let request = read_mock_request(&mut stream);
+                assert!(request.contains("test-token"));
+                write!(
+                    stream,
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let error = test_client(url).views("u1").await.unwrap_err();
+        assert_eq!(error.kind(), ApiErrorKind::InvalidInput);
+        assert!(!error.to_string().contains("private"));
+        requests.join().unwrap();
+        other.set_nonblocking(true).unwrap();
+        assert_eq!(other.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
 
     #[tokio::test]
@@ -1147,6 +1200,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playback_target_preserves_external_signed_urls_without_adding_credentials() {
+        const ITEM: &str = r#"{"Id":"i1","Name":"Episode","Type":"Episode"}"#;
+        for (info, expected) in [
+            (
+                r#"{"MediaSources":[{"DirectStreamUrl":"https://cdn.test/v?sig=a%2fb+c&v=1&v=2#t"}]}"#,
+                "https://cdn.test/v?sig=a%2fb+c&v=1&v=2#t",
+            ),
+            (
+                r#"{"MediaSources":[{"DirectStreamUrl":"//cdn.test/v?sig=x%20y"}]}"#,
+                "http://cdn.test/v?sig=x%20y",
+            ),
+        ] {
+            let (server_url, server) = spawn_mock_sequence(vec![ITEM, info]);
+            let target = test_client(server_url)
+                .playback_target(
+                    "u1",
+                    &EmbyPlaybackRequest {
+                        item_id: "i1".into(),
+                        start_seconds: None,
+                    },
+                )
+                .await
+                .expect("playback target");
+            server.join().expect("mock server thread");
+            assert_eq!(target.url, expected);
+        }
+    }
+
+    #[tokio::test]
     async fn playback_target_carries_source_chapters_and_marker_types() {
         const ITEM: &str = r#"{"Id": "i1", "Name": "Episode", "Type": "Episode"}"#;
         const INFO: &str = r#"{
@@ -1183,6 +1265,7 @@ mod tests {
             request_line.starts_with("POST /Items/i1/PlaybackInfo?UserId=u1 "),
             "{request_line}"
         );
+        assert!(target.url.ends_with("?static=true&mediaSourceId=src1&api_key=test-token"));
         assert_eq!(target.chapters.len(), 2);
         assert_eq!(target.chapters[0].marker_type.as_deref(), Some("IntroStart"));
         assert_eq!(target.chapters[1].start_seconds, 90.0);

@@ -1,6 +1,7 @@
 //! Pure state machine translating mpv property/event changes into
 //! `PlayerSnapshot`s. No FFI here, so it is fully unit tested.
 
+use crate::ffi::{self, MpvEventEndFile};
 use crate::types::{PlayerSnapshot, PlayerStatus, PlayerTrack};
 
 /// Highest `position` we trust before clamping to `duration`.
@@ -26,10 +27,11 @@ pub struct SnapshotAssembler {
     subtitle_tracks: Vec<PlayerTrack>,
     error: Option<String>,
     pending_seek: Option<f64>,
-    /// True between `begin_open` and `MPV_EVENT_START_FILE`/FILE_LOADED.
-    /// Property events from the previous file still arrive in this window;
-    /// accepting their time-pos/duration would overwrite the new resume point.
-    awaiting_start: bool,
+    /// Assigned by loadfile, NOT by the next START_FILE: the worker can issue
+    /// several replacements before reading even the first one's events.
+    entry_id: Option<i64>,
+    // A playlist redirect can start on any one of the inserted entries.
+    pending_starts: Option<std::ops::RangeInclusive<i64>>,
     dirty: bool,
 }
 
@@ -71,7 +73,8 @@ impl SnapshotAssembler {
             subtitle_tracks: Vec::new(),
             error: None,
             pending_seek: None,
-            awaiting_start: false,
+            entry_id: None,
+            pending_starts: None,
             dirty: false,
         }
     }
@@ -119,14 +122,14 @@ impl SnapshotAssembler {
     }
 
     pub fn set_buffering(&mut self, buffering: bool) {
-        if buffering != self.buffering {
+        if self.accepts_file_properties() && buffering != self.buffering {
             self.buffering = buffering;
             self.dirty = true;
         }
     }
 
     pub fn set_paused(&mut self, paused: bool) {
-        if paused == self.paused {
+        if !self.accepts_file_properties() || paused == self.paused {
             return;
         }
         self.paused = paused;
@@ -221,7 +224,8 @@ impl SnapshotAssembler {
         // file is still loading. Clearing it also drops a stale seek left by
         // an open that failed before FILE_LOADED.
         self.pending_seek = None;
-        self.awaiting_start = true;
+        self.entry_id = None;
+        self.pending_starts = None;
         self.video_width = 0;
         self.video_height = 0;
         self.audio_tracks.clear();
@@ -229,12 +233,26 @@ impl SnapshotAssembler {
         self.dirty = true;
     }
 
-    /// `MPV_EVENT_START_FILE`: mpv has switched the playlist entry. From here
-    /// on, property events describe the new file, not the one being replaced.
-    pub fn on_start_file(&mut self) {
-        if self.status == PlayerStatus::Loading {
-            self.awaiting_start = false;
+    pub(crate) fn expect_entry(&mut self, id: i64) {
+        self.entry_id = None;
+        self.pending_starts = Some(id..=id);
+    }
+
+    fn expects_entry(&self, id: i64) -> bool {
+        self.pending_starts.as_ref().is_some_and(|ids| ids.contains(&id))
+    }
+
+    pub(crate) fn on_start_file(&mut self, id: i64) -> bool {
+        if !self.expects_entry(id) {
+            return false;
         }
+        self.pending_starts = None;
+        self.entry_id = Some(id);
+        true
+    }
+
+    pub(crate) fn accepts_observer(&self, userdata: u64) -> bool {
+        self.accepts_file_properties() && self.entry_id == Some(userdata as i64)
     }
 
     pub fn take_pending_seek(&mut self) -> Option<f64> {
@@ -247,13 +265,11 @@ impl SnapshotAssembler {
         }
     }
 
-    pub fn on_file_loaded(&mut self) {
-        self.awaiting_start = false;
-        // A `stop` command can be processed while a `loadfile` is still in
-        // flight; the late FILE_LOADED must not resurrect an idle session.
-        // Legitimate loads always arrive in `Loading` (set by `begin_open`).
-        if matches!(self.status, PlayerStatus::Idle | PlayerStatus::Ended) {
-            return;
+    /// FILE_LOADED has no id. It belongs to the preceding START_FILE in
+    /// mpv's ordered event stream, never to a command still awaiting START.
+    pub fn on_file_loaded(&mut self) -> bool {
+        if self.status != PlayerStatus::Loading || !self.accepts_file_properties() {
+            return false;
         }
         self.status = if self.paused {
             PlayerStatus::Paused
@@ -262,37 +278,36 @@ impl SnapshotAssembler {
         };
         self.buffering = false;
         self.dirty = true;
+        true
     }
 
-    /// `MPV_EVENT_END_FILE`.
-    ///
-    /// While `Loading`, mpv is replacing the previous playlist entry: its
-    /// END_FILE(STOP/EOF) must not knock the assembler out of `loading` or
-    /// drop the pending `start_seconds` seek. Only a real error is reported.
-    pub fn on_end_file(&mut self, reason: i32, error: Option<String>) {
-        if self.status == PlayerStatus::Loading
-            && reason != crate::ffi::MPV_END_FILE_REASON_ERROR
-        {
+    /// A matching ERROR is authoritative even if loading failed before the
+    /// first frame. A replaced entry's ERROR is no different from its STOP.
+    pub(crate) fn on_end_file(&mut self, end: &MpvEventEndFile, error: Option<String>) {
+        if self.entry_id != Some(end.playlist_entry_id) && !self.expects_entry(end.playlist_entry_id) {
             return;
         }
-        match reason {
-            crate::ffi::MPV_END_FILE_REASON_EOF => self.finish(),
-            crate::ffi::MPV_END_FILE_REASON_STOP | crate::ffi::MPV_END_FILE_REASON_QUIT => {
-                self.reset_to_idle()
+        match end.reason {
+            ffi::MPV_END_FILE_REASON_EOF => self.finish(),
+            ffi::MPV_END_FILE_REASON_STOP | ffi::MPV_END_FILE_REASON_QUIT => self.reset_to_idle(),
+            ffi::MPV_END_FILE_REASON_ERROR => {
+                self.set_error(error.unwrap_or_else(|| "playback failed".to_string()));
             }
-            crate::ffi::MPV_END_FILE_REASON_ERROR => {
-                self.status = PlayerStatus::Error;
-                self.buffering = false;
-                self.error = Some(error.unwrap_or_else(|| "playback failed".to_string()));
-                self.dirty = true;
+            ffi::MPV_END_FILE_REASON_REDIRECT if end.playlist_insert_num_entries > 0 => {
+                let first = end.playlist_insert_id;
+                let last = first.saturating_add(i64::from(end.playlist_insert_num_entries) - 1);
+                self.entry_id = None;
+                self.pending_starts = Some(first..=last);
             }
-            // REDIRECT (playlist expansion) and unknown reasons: keep playing.
             _ => {}
         }
     }
 
     /// `eof-reached` property.
     pub fn set_eof_reached(&mut self, reached: bool) {
+        if !self.accepts_file_properties() {
+            return;
+        }
         if reached {
             // Ignore a queued EOF notification from the file we just replaced.
             if matches!(self.status, PlayerStatus::Loading | PlayerStatus::Idle) {
@@ -334,16 +349,17 @@ impl SnapshotAssembler {
     }
 
     pub fn set_error(&mut self, message: impl Into<String>) {
+        self.entry_id = None;
+        self.pending_starts = None;
+        self.pending_seek = None;
         self.status = PlayerStatus::Error;
         self.buffering = false;
         self.error = Some(message.into());
         self.dirty = true;
     }
 
-    /// Before START_FILE the assembler is still receiving the replaced file's
-    /// properties. Idle/Ended/Error keep their existing guards.
     fn accepts_file_properties(&self) -> bool {
-        !(self.status == PlayerStatus::Loading && self.awaiting_start)
+        self.entry_id.is_some()
     }
 
     fn finish(&mut self) {
@@ -365,7 +381,8 @@ impl SnapshotAssembler {
         self.buffered = 0.0;
         self.error = None;
         self.pending_seek = None;
-        self.awaiting_start = false;
+        self.entry_id = None;
+        self.pending_starts = None;
         self.video_width = 0;
         self.video_height = 0;
         self.audio_tracks.clear();
@@ -413,10 +430,22 @@ mod tests {
     use super::*;
     use crate::types::{TrackKind, STATUS_ENDED, STATUS_ERROR, STATUS_IDLE, STATUS_LOADING, STATUS_PAUSED, STATUS_PLAYING};
 
+    fn end(id: i64, reason: i32) -> MpvEventEndFile {
+        MpvEventEndFile {
+            reason,
+            error: 0,
+            playlist_entry_id: id,
+            playlist_insert_id: 0,
+            playlist_insert_num_entries: 0,
+        }
+    }
+
     fn asm() -> SnapshotAssembler {
         let mut asm = SnapshotAssembler::new();
         asm.begin_open(None);
-        asm.on_file_loaded();
+        asm.expect_entry(1);
+        assert!(asm.on_start_file(1));
+        assert!(asm.on_file_loaded());
         asm
     }
 
@@ -460,7 +489,8 @@ mod tests {
         assert_eq!(asm.build().status, STATUS_LOADING);
         assert!(asm.is_dirty());
         asm.clear_dirty();
-        asm.on_start_file();
+        asm.expect_entry(1);
+        assert!(asm.on_start_file(1));
         asm.set_duration(600.0);
         assert!(asm.is_dirty(), "duration change must mark dirty");
         asm.clear_dirty();
@@ -510,7 +540,7 @@ mod tests {
     fn end_file_eof_also_reports_ended() {
         let mut asm = asm();
         asm.set_duration(42.0);
-        asm.on_end_file(crate::ffi::MPV_END_FILE_REASON_EOF, None);
+        asm.on_end_file(&end(1, ffi::MPV_END_FILE_REASON_EOF), None);
         let snap = asm.build();
         assert_eq!(snap.status, STATUS_ENDED);
         assert_eq!(snap.position_seconds, 42.0);
@@ -520,7 +550,7 @@ mod tests {
     fn end_file_error_reports_message_and_survives_idle() {
         let mut asm = asm();
         asm.on_end_file(
-            crate::ffi::MPV_END_FILE_REASON_ERROR,
+            &end(1, ffi::MPV_END_FILE_REASON_ERROR),
             Some("Failed to open https://x/y.mkv".to_string()),
         );
         let snap = asm.build();
@@ -539,7 +569,7 @@ mod tests {
         let mut asm = asm();
         asm.set_duration(10.0);
         asm.set_position(5.0);
-        asm.on_end_file(crate::ffi::MPV_END_FILE_REASON_STOP, None);
+        asm.on_end_file(&end(1, ffi::MPV_END_FILE_REASON_STOP), None);
         let snap = asm.build();
         assert_eq!(snap.status, STATUS_IDLE);
         assert_eq!(snap.position_seconds, 0.0);
@@ -592,8 +622,13 @@ mod tests {
     fn a_late_file_loaded_after_stop_is_ignored() {
         let mut asm = SnapshotAssembler::new();
         asm.begin_open(Some(10.0));
+        asm.expect_entry(2);
         asm.on_stopped();
-        asm.on_file_loaded();
+        assert!(!asm.on_start_file(2));
+        assert!(!asm.on_file_loaded());
+        asm.on_end_file(&end(2, ffi::MPV_END_FILE_REASON_ERROR), None);
+        asm.set_buffering(true);
+        assert!(!asm.build().buffering);
         assert_eq!(asm.status(), PlayerStatus::Idle);
         assert_eq!(asm.take_pending_seek(), None);
     }
@@ -659,7 +694,8 @@ mod tests {
         assert_eq!(asm.build().duration_seconds, 0.0);
         assert_eq!((asm.video_width(), asm.video_height()), (0, 0));
 
-        asm.on_start_file();
+        asm.expect_entry(1);
+        assert!(asm.on_start_file(1));
         asm.set_position(31.0);
         asm.set_duration(600.0);
         asm.set_video_size(1920, 1080);
@@ -683,10 +719,11 @@ mod tests {
     fn a_seek_while_loading_survives_the_replaced_file() {
         let mut asm = SnapshotAssembler::new();
         asm.begin_open(Some(120.0));
+        asm.expect_entry(2);
         // The user dragged the bar while the file was still loading.
         asm.set_pending_seek(300.0);
         // mpv stops the previous playlist entry while the new one loads.
-        asm.on_end_file(crate::ffi::MPV_END_FILE_REASON_STOP, None);
+        asm.on_end_file(&end(1, ffi::MPV_END_FILE_REASON_STOP), None);
         assert_eq!(asm.status(), PlayerStatus::Loading);
 
         // A queued eof/idle notification from the old file is ignored too.
@@ -695,9 +732,10 @@ mod tests {
         assert_eq!(asm.status(), PlayerStatus::Loading);
 
         // FILE_LOADED applies the seek exactly once.
+        assert!(asm.on_start_file(2));
+        assert!(asm.on_file_loaded());
         assert_eq!(asm.take_pending_seek(), Some(300.0));
         assert_eq!(asm.take_pending_seek(), None);
-        asm.on_file_loaded();
         assert_eq!(asm.status(), PlayerStatus::Playing);
     }
 
@@ -705,14 +743,93 @@ mod tests {
     fn an_error_while_loading_still_reports_error() {
         let mut asm = SnapshotAssembler::new();
         asm.begin_open(Some(30.0));
+        asm.expect_entry(2);
         asm.on_end_file(
-            crate::ffi::MPV_END_FILE_REASON_ERROR,
+            &end(2, ffi::MPV_END_FILE_REASON_ERROR),
             Some("playback failed: loading failed".to_string()),
         );
         assert_eq!(asm.status(), PlayerStatus::Error);
         assert!(asm.build().error.is_some());
         // The UI contract for `error` keeps the loading position for context.
         assert_eq!(asm.build().position_seconds, 30.0);
+    }
+
+    #[test]
+    fn rapid_replacements_only_accept_the_requested_entry() {
+        let mut asm = asm();
+        asm.begin_open(Some(20.0));
+        asm.expect_entry(2);
+        // Both commands ran before the next wait_event. Entry 2 could even
+        // be skipped entirely; we must not count STARTs or match by URL.
+        asm.begin_open(Some(70.0));
+        asm.expect_entry(4);
+        asm.set_pending_seek(123.0);
+        let loading = asm.build();
+        assert!(!asm.on_file_loaded()); // still entry 1
+        assert!(!asm.on_start_file(2));
+        asm.set_paused(true);
+        asm.set_buffering(true);
+        asm.set_position(1.0);
+        asm.set_duration(8.0);
+        asm.set_tracks(vec![PlayerTrack::new(1, TrackKind::Audio, "old".into(), None, true)], vec![]);
+        assert!(!asm.on_file_loaded());
+        asm.on_end_file(&end(2, ffi::MPV_END_FILE_REASON_ERROR), Some("old".into()));
+        assert_eq!(asm.build(), loading);
+        assert!(asm.on_start_file(4));
+        assert!(!asm.accepts_observer(2));
+        assert!(asm.accepts_observer(4));
+        assert!(asm.on_file_loaded());
+        assert_eq!(asm.take_pending_seek(), Some(123.0));
+        assert!(!asm.on_file_loaded());
+        asm.on_end_file(&end(2, ffi::MPV_END_FILE_REASON_EOF), None);
+        assert_eq!(asm.status(), PlayerStatus::Playing);
+        assert_eq!(asm.build().position_seconds, 70.0);
+    }
+
+    #[test]
+    fn failed_load_cannot_be_revived_and_next_open_can_play() {
+        let mut asm = asm();
+        asm.begin_open(None);
+        asm.expect_entry(2);
+        assert!(asm.on_start_file(2));
+        asm.set_pending_seek(50.0);
+        asm.on_end_file(&end(2, ffi::MPV_END_FILE_REASON_ERROR), Some("bad file".into()));
+        assert!(!asm.on_file_loaded());
+        assert_eq!(asm.take_pending_seek(), None);
+        asm.set_eof_reached(true);
+        assert_eq!(asm.build().error.as_deref(), Some("bad file"));
+        asm.begin_open(None);
+        asm.expect_entry(3);
+        let mut redirect = end(3, ffi::MPV_END_FILE_REASON_REDIRECT);
+        redirect.playlist_insert_num_entries = 1;
+        redirect.playlist_insert_id = 4;
+        asm.on_end_file(&redirect, None);
+        assert!(asm.on_start_file(4));
+        asm.set_paused(true);
+        assert!(asm.on_file_loaded());
+        assert_eq!(asm.status(), PlayerStatus::Paused);
+        assert!(asm.build().error.is_none());
+    }
+
+    #[test]
+    fn redirected_playlist_binds_only_the_entry_that_actually_starts() {
+        let mut asm = asm();
+        asm.begin_open(None);
+        asm.expect_entry(3);
+        assert!(asm.on_start_file(3));
+        let mut redirect = end(3, ffi::MPV_END_FILE_REASON_REDIRECT);
+        redirect.playlist_insert_id = 4;
+        redirect.playlist_insert_num_entries = 3;
+        asm.on_end_file(&redirect, None);
+        assert!(!asm.on_start_file(3));
+        assert!(!asm.on_start_file(7));
+        assert!(asm.on_start_file(6));
+        assert!(!asm.on_start_file(4));
+        assert!(asm.on_file_loaded());
+        asm.on_end_file(&end(4, ffi::MPV_END_FILE_REASON_ERROR), None);
+        assert_eq!(asm.status(), PlayerStatus::Playing);
+        assert!(asm.accepts_observer(6));
+        assert!(!asm.accepts_observer(4));
     }
 
     #[test]

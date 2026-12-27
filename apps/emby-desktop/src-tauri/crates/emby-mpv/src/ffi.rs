@@ -60,6 +60,31 @@ pub const EXPECTED_API_MAJOR: u32 = 2;
 /// `MPV_CLIENT_API_VERSION` the header we transcribed from declares.
 pub const EXPECTED_CLIENT_API_VERSION: u64 = (2 << 16) | 6;
 
+// ---- mpv_command_ret result (libmpv client API 2.x) -------------------------------
+
+#[repr(C)]
+pub struct MpvNode {
+    pub u: MpvNodeValue,
+    pub format: MpvFormat,
+}
+
+#[repr(C)]
+pub union MpvNodeValue {
+    pub string: *mut c_char,
+    pub flag: c_int,
+    pub int64: i64,
+    pub double_: f64,
+    pub list: *mut MpvNodeList,
+    pub ba: *mut c_void,
+}
+
+#[repr(C)]
+pub struct MpvNodeList {
+    pub num: c_int,
+    pub values: *mut MpvNode,
+    pub keys: *mut *mut c_char,
+}
+
 // ---- repr(C) event structs (client.h:1382, 1508, 1585) -----------------------------
 
 /// `mpv_event_property`.
@@ -69,6 +94,13 @@ pub struct MpvEventProperty {
     pub name: *const c_char,
     pub format: MpvFormat,
     pub data: *mut c_void,
+}
+
+/// `mpv_event_start_file` (since client API 1.108).
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct MpvEventStartFile {
+    pub playlist_entry_id: i64,
 }
 
 /// `mpv_event_end_file`.
@@ -103,7 +135,11 @@ pub type MpvSetPropertyStringFn =
 pub type MpvGetPropertyStringFn =
     unsafe extern "C" fn(ctx: *mut MpvHandle, name: *const c_char) -> *mut c_char;
 pub type MpvFreeFn = unsafe extern "C" fn(data: *mut c_void);
-pub type MpvCommandFn = unsafe extern "C" fn(ctx: *mut MpvHandle, args: *const *const c_char) -> c_int;
+pub type MpvCommandRetFn = unsafe extern "C" fn(
+    ctx: *mut MpvHandle, args: *const *const c_char, result: *mut MpvNode,
+) -> c_int;
+pub type MpvFreeNodeContentsFn = unsafe extern "C" fn(node: *mut MpvNode);
+pub type MpvUnobservePropertyFn = unsafe extern "C" fn(ctx: *mut MpvHandle, userdata: u64) -> c_int;
 pub type MpvObservePropertyFn =
     unsafe extern "C" fn(ctx: *mut MpvHandle, reply_userdata: u64, name: *const c_char, format: MpvFormat) -> c_int;
 pub type MpvWaitEventFn = unsafe extern "C" fn(ctx: *mut MpvHandle, timeout: f64) -> *mut MpvEvent;
@@ -122,8 +158,10 @@ pub struct MpvApi {
     pub set_property_string: MpvSetPropertyStringFn,
     pub get_property_string: MpvGetPropertyStringFn,
     pub free: MpvFreeFn,
-    pub command: MpvCommandFn,
+    pub command_ret: MpvCommandRetFn,
+    pub free_node_contents: MpvFreeNodeContentsFn,
     pub observe_property: MpvObservePropertyFn,
+    pub unobserve_property: MpvUnobservePropertyFn,
     pub wait_event: MpvWaitEventFn,
     pub terminate_destroy: MpvTerminateDestroyFn,
     pub error_string: MpvErrorStringFn,
@@ -203,6 +241,14 @@ mod tests {
         assert_eq!(offset_of!(MpvEventProperty, name), 0);
         assert_eq!(offset_of!(MpvEventProperty, format), 8);
         assert_eq!(offset_of!(MpvEventProperty, data), 16);
+
+        assert_eq!(size_of::<MpvNode>(), 16);
+        assert_eq!(offset_of!(MpvNode, format), 8);
+        assert_eq!(size_of::<MpvNodeList>(), 24);
+        assert_eq!(offset_of!(MpvNodeList, values), 8);
+        assert_eq!(offset_of!(MpvNodeList, keys), 16);
+        assert_eq!(size_of::<MpvEventStartFile>(), 8);
+        assert_eq!(offset_of!(MpvEventStartFile, playlist_entry_id), 0);
 
         // struct mpv_event_end_file { int reason; int error; int64_t ...; int64_t ...; int ...; }
         assert_eq!(size_of::<MpvEventEndFile>(), 32);

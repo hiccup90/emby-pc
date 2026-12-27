@@ -317,7 +317,10 @@ input:focus:not(:focus-visible) {
 .ov-seek__bubble {
   position: absolute;
   top: -27px;
+  left: 0;
   z-index: 3;
+  width: max-content;
+  max-width: calc(100% - 8px);
   height: 23px;
   padding: 0 8px;
   border-radius: 4px;
@@ -327,8 +330,11 @@ input:focus:not(:focus-visible) {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   line-height: 23px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  transform: translateX(-50%);
+  /* Clamp the actual label, including long chapter names, without JS reads. */
+  transform: translateX(clamp(4px, calc(var(--ov-preview-x) - 50%), calc(100vw - 100% - 4px)));
   pointer-events: none;
 }
 

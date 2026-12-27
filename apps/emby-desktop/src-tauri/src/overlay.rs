@@ -65,6 +65,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use emby_mpv::{SeqLatch, VideoSync};
+use serde::Deserialize;
 use tauri::window::Color;
 use tauri::{
     AppHandle, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -151,15 +152,24 @@ fn overlay_margin_css() -> i32 {
     }
 }
 
-/// The two rectangles the window region exposes, in window-relative physical
-/// pixels: the top-left corner strip and the bottom bar.
+/// Additional exposed DOM geometry, in CSS pixels relative to the controls
+/// webview. The page sends only the error card and the seek preview band.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct OverlayRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+type RegionRect = (i32, i32, i32, i32);
+
+/// The two base rectangles the window region exposes, in window-relative
+/// physical pixels: the top-left corner strip and the bottom bar.
 ///
-/// Single source of truth: `apply_region` builds the region from these and
-/// `is_stage_click` maps them to screen space for hit-testing, so clipping and
-/// click routing cannot drift apart. With `margin == 0` this is exactly the
-/// pre-margin region: the top strip starts at the window's top edge.
-#[cfg_attr(not(any(windows, test)), allow(dead_code))] // only the windows/test paths call it
-fn region_rects(width: u32, height: u32, bands: Bands, margin: i32) -> [(i32, i32, i32, i32); 2] {
+/// Dynamic DOM rectangles are appended by `build_region_rects`; the resulting
+/// list is used by both `SetWindowRgn` and click hit-testing.
+fn region_rects(width: u32, height: u32, bands: Bands, margin: i32) -> [RegionRect; 2] {
     let width = width as i32;
     let height = height as i32;
     let margin = margin.max(0).min(height.saturating_sub(1));
@@ -181,6 +191,62 @@ fn point_in_rect(
     let right = x.saturating_add(width.min(i32::MAX as u32) as i32);
     let bottom = y.saturating_add(height.min(i32::MAX as u32) as i32);
     cursor.0 >= x && cursor.0 < right && cursor.1 >= y && cursor.1 < bottom
+}
+
+#[cfg(any(windows, test))]
+fn point_in_region_rect(cursor: (i32, i32), (left, top, right, bottom): RegionRect) -> bool {
+    cursor.0 >= left && cursor.0 < right && cursor.1 >= top && cursor.1 < bottom
+}
+
+/// Convert a CSS-pixel DOM rectangle to clipped, half-open window-relative
+/// physical bounds. Rounding both edges avoids width drift at fractional DPR.
+fn css_rect_to_physical(
+    rect: OverlayRect,
+    scale: f64,
+    width: u32,
+    height: u32,
+) -> Option<RegionRect> {
+    if !scale.is_finite()
+        || scale <= 0.0
+        || ![rect.x, rect.y, rect.w, rect.h].iter().all(|value| value.is_finite())
+        || rect.w <= 0.0
+        || rect.h <= 0.0
+    {
+        return None;
+    }
+    let right_css = rect.x + rect.w;
+    let bottom_css = rect.y + rect.h;
+    if !right_css.is_finite() || !bottom_css.is_finite() {
+        return None;
+    }
+    let max_x = width.min(i32::MAX as u32) as f64;
+    let max_y = height.min(i32::MAX as u32) as f64;
+    let edge = |value: f64, limit: f64| (value * scale).round().clamp(0.0, limit) as i32;
+    let bounds = (
+        edge(rect.x, max_x),
+        edge(rect.y, max_y),
+        edge(right_css, max_x),
+        edge(bottom_css, max_y),
+    );
+    (bounds.0 < bounds.2 && bounds.1 < bounds.3).then_some(bounds)
+}
+
+/// Build the exact physical rectangles shared by clipping and hit-testing.
+fn build_region_rects(
+    width: u32,
+    height: u32,
+    bands: Bands,
+    margin: i32,
+    scale: f64,
+    extras: &[OverlayRect],
+) -> Vec<RegionRect> {
+    let mut rects = region_rects(width, height, bands, margin).to_vec();
+    rects.extend(
+        extras
+            .iter()
+            .filter_map(|&rect| css_rect_to_physical(rect, scale, width, height)),
+    );
+    rects
 }
 
 /// Hysteresis for window repositioning, in physical pixels.
@@ -213,34 +279,71 @@ fn geometry_needs_move(
 /// Relocation budget: at most [`MAX_MOVES_PER_SECOND`] window moves per second.
 ///
 /// Only used when the margin layout is on. One move per frame lets the overlay
-/// follow a normal drag; a runaway event source is still capped and the skipped
-/// move is logged instead of spinning the UI thread.
+/// follow a normal drag. On Windows, skipped moves share one trailing present
+/// at the end of the budget window, even if the drag has already ended.
 const MAX_MOVES_PER_SECOND: u32 = 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MoveRetry {
+    deadline: Instant,
+    id: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MoveDecision {
+    Apply,
+    Schedule(MoveRetry),
+    Coalesced,
+}
 
 #[derive(Debug, Default)]
 struct MoveBudget {
-    window_start: Option<Instant>,
+    window_end: Option<Instant>,
     count: u32,
+    pending: Option<MoveRetry>,
+    next_id: u64,
 }
 
 impl MoveBudget {
-    /// `true` when the move is allowed; the caller records it with
-    /// [`MoveBudget::record`].
-    fn allows(&mut self, now: Instant) -> bool {
-        match self.window_start {
-            Some(start) if now.duration_since(start) < Duration::from_secs(1) => {
-                self.count < MAX_MOVES_PER_SECOND
-            }
-            _ => {
-                self.window_start = Some(now);
-                self.count = 0;
-                true
-            }
-        }
+    fn reset(&mut self) {
+        self.window_end = None;
+        self.count = 0;
+        self.pending = None;
+        // Keep next_id: a queued callback can outlive a hide/show cycle.
     }
 
-    fn record(&mut self) {
-        self.count = self.count.saturating_add(1);
+    fn request(&mut self, now: Instant) -> MoveDecision {
+        if self.window_end.is_some_and(|end| now >= end) {
+            // A normal move can beat a delayed callback to the next window.
+            // Invalidate it before entering the re-entrant SetWindowPos.
+            self.reset();
+        }
+        let deadline = *self
+            .window_end
+            .get_or_insert_with(|| now + Duration::from_secs(1));
+        if self.count < MAX_MOVES_PER_SECOND {
+            self.count += 1;
+            return MoveDecision::Apply;
+        }
+        if self.pending.is_some() {
+            return MoveDecision::Coalesced;
+        }
+        let retry = MoveRetry {
+            deadline,
+            id: self.next_id,
+        };
+        self.next_id = self.next_id.wrapping_add(1);
+        self.pending = Some(retry);
+        MoveDecision::Schedule(retry)
+    }
+
+    #[cfg(any(windows, test))]
+    fn take_retry(&mut self, retry: MoveRetry) -> bool {
+        if self.pending != Some(retry) {
+            return false;
+        }
+        self.pending = None;
+        true
     }
 }
 
@@ -324,10 +427,12 @@ struct Inner {
     /// asking the window for scale/origin on every tick.
     #[cfg_attr(not(windows), allow(dead_code))]
     last_video_rect: Option<(i32, i32, u32, u32)>,
-    /// Strips (physical px) the window region exposes; `None` until the first
-    /// region is applied. The top strip is clipped to its own width so only the
-    /// corner is hit-testable, the bottom strip spans the window.
+    /// Base strip extents (physical px), kept for frame diagnostics.
     last_bands: Option<Bands>,
+    /// Exact window-relative physical rectangles last applied to SetWindowRgn.
+    last_region_rects: Option<Vec<RegionRect>>,
+    /// DOM rectangles currently included in the native region, in CSS pixels.
+    extra_rects: Vec<OverlayRect>,
     controls_shown: bool,
     /// Whether the controls should currently receive mouse input.
     interactive: bool,
@@ -383,6 +488,8 @@ impl OverlayState {
                 last_geometry: None,
                 last_video_rect: None,
                 last_bands: None,
+                last_region_rects: None,
+                extra_rects: Vec::new(),
                 controls_shown: false,
                 interactive: false,
                 // `configure_controls_window` starts click-through before the
@@ -469,6 +576,7 @@ impl OverlayState {
     /// thread is preferable to blocking shutdown.
     pub fn stop_wake(&self) {
         self.wake_stop.store(true, Ordering::SeqCst);
+        self.lock().move_budget.reset();
     }
 
     fn is_player_mode(&self) -> bool {
@@ -539,6 +647,7 @@ impl OverlayState {
             if sync.seq == 0 {
                 // The page remounted and restarted its counter.
                 inner.latch.reset();
+                inner.move_budget.reset();
             }
             if !inner.latch.accept(sync.seq) {
                 return;
@@ -553,10 +662,11 @@ impl OverlayState {
         }
     }
 
-    pub fn set_expanded(&self, app: &AppHandle, expanded: bool) {
+    pub fn set_expanded(&self, app: &AppHandle, expanded: bool, rects: Vec<OverlayRect>) {
         let player = {
             let mut inner = self.lock();
             inner.expanded = expanded;
+            inner.extra_rects = rects;
             // The page reporting its state is the "webview is up and drawn"
             // signal the first-show warm-up waits for; clearing it here means
             // the `present` below also clips the surface back to the bar.
@@ -728,9 +838,55 @@ impl OverlayState {
 
     // ---- geometry / visibility ---------------------------------------------
 
-    /// Position the controls window, showing it once when the video becomes
-    /// visible. Inside player mode this never hides/shows on focus changes:
-    /// the overlay follows `video_sync.visible` and the player UI mode only.
+    /// Only the still-exhausted window can own this ticket. At its deadline
+    /// `present` can either do nothing or charge a fresh budget, never re-arm
+    /// the exhausted one. Do not consume a newer window's ticket on late delivery.
+    #[cfg(any(windows, test))]
+    fn take_move_retry(&self, retry: MoveRetry, now: Instant) -> bool {
+        let mut inner = self.lock();
+        if now < retry.deadline || !inner.move_budget.take_retry(retry) {
+            return false;
+        }
+        !self.wake_stop.load(Ordering::SeqCst)
+            && !inner.applying_geometry
+            && !inner.suspended
+            && inner.controls_shown
+            && inner.mode == UiMode::Player
+            && inner
+                .sync
+                .is_some_and(|sync| sync.visible && sync.w > 0.0 && sync.h > 0.0)
+    }
+
+    #[cfg(windows)]
+    fn schedule_move_retry(app: &AppHandle, retry: MoveRetry) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep_until(retry.deadline.into()).await;
+            let Some(state) = app.try_state::<OverlayState>() else {
+                return;
+            };
+            if state.lock().move_budget.pending != Some(retry) {
+                return;
+            }
+            let for_main = app.clone();
+            if let Err(err) = app.run_on_main_thread(move || {
+                let Some(state) = for_main.try_state::<OverlayState>() else {
+                    return;
+                };
+                // Re-check after queueing. Never replay a captured rectangle:
+                // present reads the current sync, origin, DPI and clipping state.
+                if state.take_move_retry(retry, Instant::now()) {
+                    if let Err(err) = state.present(&for_main) {
+                        eprintln!("[overlay] trailing move failed: {err}");
+                    }
+                }
+            }) {
+                state.lock().move_budget.take_retry(retry);
+                eprintln!("[overlay] could not post trailing move: {err}");
+            }
+        });
+    }
+
     /// Move the controls window to `geometry`, never holding the state lock
     /// across a Win32 call.
     ///
@@ -747,17 +903,20 @@ impl OverlayState {
         margin: i32,
     ) -> Result<(), String> {
         if margin > 0 {
-            let allowed = {
+            let now = Instant::now();
+            let decision = {
                 let mut inner = self.lock();
-                if inner.move_budget.allows(Instant::now()) {
-                    inner.move_budget.record();
+                let decision = inner.move_budget.request(now);
+                if decision == MoveDecision::Apply {
                     inner.applying_geometry = true;
-                    true
-                } else {
-                    false
                 }
+                decision
             };
-            if !allowed {
+            if decision != MoveDecision::Apply {
+                #[cfg(windows)]
+                if let MoveDecision::Schedule(retry) = decision {
+                    Self::schedule_move_retry(controls.app_handle(), retry);
+                }
                 log_diag(&format!(
                     "geometry move skipped: reason=budget-per-second target={geometry:?}"
                 ));
@@ -785,10 +944,13 @@ impl OverlayState {
         Ok(())
     }
 
-    /// The caller must be on the Tauri main thread: sync window commands and
-    /// window events already are, and the warm-up fallback posts itself here.
-    /// This keeps SetWindowPos/SetWindowRgn out of the wake/click workers.
+    /// Position the controls window, showing it once when the video becomes
+    /// visible. Sync commands and window events are already on the Tauri main
+    /// thread; the warm-up fallback and trailing move must post themselves here.
     fn present(&self, app: &AppHandle) -> Result<(), String> {
+        if self.wake_stop.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         // Feedback-loop guard: a window event that arrives while we are inside
         // `SetWindowPos` must not start another placement. Only active while the
         // margin layout is on; `EMBY_TOP_MARGIN=0` disables both.
@@ -796,12 +958,13 @@ impl OverlayState {
             log_diag("geometry: re-entrant present dropped (applying_geometry)");
             return Ok(());
         }
-        let (mode, sync, expanded, shown, suspended) = {
+        let (mode, sync, expanded, extras, shown, suspended) = {
             let inner = self.lock();
             (
                 inner.mode,
                 inner.sync,
                 inner.expanded,
+                inner.extra_rects.clone(),
                 inner.controls_shown,
                 inner.suspended,
             )
@@ -858,16 +1021,15 @@ impl OverlayState {
         let geometry = compute_geometry(client_origin, outer_top, scale, &sync);
         let bands = active_bands(geometry.2, geometry.3, scale, expanded);
 
-        let (geometry_changed, region_changed) = {
+        let geometry_changed = {
             let inner = self.lock();
             // With the margin layout a sub-pixel wobble is not a reason to move:
             // `geometry_needs_move` only reports a change beyond the slack.
-            let geometry_changed = if margin > 0 {
+            if margin > 0 {
                 geometry_needs_move(inner.last_geometry, geometry)
             } else {
                 inner.last_geometry != Some(geometry)
-            };
-            (geometry_changed, geometry_changed || inner.last_bands != Some(bands))
+            }
         };
         if geometry_changed {
             self.apply_geometry(&controls, geometry, margin)?;
@@ -883,12 +1045,15 @@ impl OverlayState {
             applied.3.saturating_sub(margin.max(0) as u32),
         );
         self.lock().last_video_rect = Some(video_rect);
+        // Use actual window dimensions after a throttled move, and keep this
+        // same rectangle list for SetWindowRgn and the native stage hit test.
+        let region_rects = build_region_rects(applied.2, applied.3, bands, margin, scale, &extras);
+        let region_changed = self.lock().last_region_rects.as_ref() != Some(&region_rects);
         if region_changed {
-            // Size the region from the rect the window actually has. If the move
-            // budget skipped this target, `applied` is the previous geometry;
-            // using the new target here would clip a window that never moved.
-            apply_region(&controls, applied.2, applied.3, bands, margin)?;
-            self.lock().last_bands = Some(bands);
+            apply_region(&controls, applied.2, applied.3, &region_rects)?;
+            let mut inner = self.lock();
+            inner.last_bands = Some(bands);
+            inner.last_region_rects = Some(region_rects);
         }
 
         if !shown {
@@ -913,8 +1078,13 @@ impl OverlayState {
                 top_height: exposed_height,
                 bottom_height: exposed_height,
             };
-            apply_region(&controls, geometry.2, geometry.3, full, margin)?;
-            self.lock().last_bands = Some(full);
+            let full_rects = build_region_rects(geometry.2, geometry.3, full, margin, scale, &[]);
+            apply_region(&controls, geometry.2, geometry.3, &full_rects)?;
+            {
+                let mut inner = self.lock();
+                inner.last_bands = Some(full);
+                inner.last_region_rects = Some(full_rects);
+            }
             show_controls(&controls)?;
             // Every show composes the frame again. The caption is intermittent,
             // so "once per playback" would be a bet; a full-height region
@@ -970,9 +1140,12 @@ impl OverlayState {
     fn hide(&self, app: &AppHandle) {
         // No overlay means no video rectangle to wake against. The next
         // `present` captures it again.
-        self.lock().last_video_rect = None;
         let was_shown = {
             let mut inner = self.lock();
+            inner.last_video_rect = None;
+            // Never throttle the next playback or fullscreen resume on the old
+            // drag's budget, nor let its queued present touch the next show.
+            inner.move_budget.reset();
             let shown = inner.controls_shown;
             inner.controls_shown = false;
             // A hidden window cannot be warmed up; the next show arms it again.
@@ -1063,7 +1236,7 @@ impl OverlayState {
     /// the video and not over the (interactive) controls bar.
     #[cfg(windows)]
     fn is_stage_click(&self, app: &AppHandle, cursor: (i32, i32)) -> bool {
-        let (mode, sync, shown, interactive, geometry, bands, video_rect) = {
+        let (mode, sync, shown, interactive, geometry, regions, video_rect) = {
             let inner = self.lock();
             (
                 inner.mode,
@@ -1071,7 +1244,7 @@ impl OverlayState {
                 inner.controls_shown,
                 inner.interactive,
                 inner.last_geometry,
-                inner.last_bands,
+                inner.last_region_rects.clone(),
                 inner.last_video_rect,
             )
         };
@@ -1090,28 +1263,21 @@ impl OverlayState {
         if !point_in_rect(cursor, video_rect) {
             return false;
         }
-        // Clicks on a visible strip belong to the controls window, not the
-        // stage. Only the two strips the window region exposes count: anywhere
-        // else the window is clipped and the click reaches the video.
+        // Any point in the exact region passed to SetWindowRgn belongs to the
+        // controls window. Everything outside it reaches the native video.
         if shown && interactive {
-            if let (Some((gx, gy, gw, gh)), Some(bands)) = (geometry, bands) {
-                // Same rectangles the region exposes, mapped to screen space,
-                // so clipping and click routing cannot drift apart. The
-                // margin is the gap between the window top and the video top;
-                // deriving it from the cached rect avoids another scale query.
-                let margin = video_rect.1.saturating_sub(gy).max(0);
-                let strips = region_rects(gw, gh, bands, margin);
-                let hit = |(left, top, right, bottom): (i32, i32, i32, i32)| {
-                    let left = gx.saturating_add(left);
-                    let top = gy.saturating_add(top);
-                    let right = gx.saturating_add(right);
-                    let bottom = gy.saturating_add(bottom);
-                    cursor.0 >= left
-                        && cursor.0 < right
-                        && cursor.1 >= top
-                        && cursor.1 < bottom
-                };
-                if strips.iter().any(|&rect| hit(rect)) {
+            if let (Some((gx, gy, _, _)), Some(regions)) = (geometry, regions) {
+                if regions.iter().any(|&(left, top, right, bottom)| {
+                    point_in_region_rect(
+                        cursor,
+                        (
+                            gx.saturating_add(left),
+                            gy.saturating_add(top),
+                            gx.saturating_add(right),
+                            gy.saturating_add(bottom),
+                        ),
+                    )
+                }) {
                     return false;
                 }
             }
@@ -1325,8 +1491,7 @@ fn apply_region(
     controls: &WebviewWindow,
     width: u32,
     height: u32,
-    bands: Bands,
-    margin: i32,
+    rects: &[RegionRect],
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -1338,38 +1503,22 @@ fn apply_region(
         // Always a concrete region, even for the whole window: clearing a
         // region makes Windows repaint the entire window, which showed up as a
         // one-frame flash the first time a menu opened.
-        let [(top_left, top_top, top_right, top_bottom), (bottom_left, bottom_top, bottom_right, bottom_bottom)] =
-            region_rects(width, height, bands, margin);
         let region = unsafe { CreateRectRgn(0, 0, 0, 0) };
         if region.is_null() {
             return Err("apply_region: CreateRectRgn failed".to_string());
         }
-        let top_rect = unsafe { CreateRectRgn(top_left, top_top, top_right, top_bottom) };
-        let bottom_rect = unsafe {
-            CreateRectRgn(bottom_left, bottom_top, bottom_right, bottom_bottom)
-        };
-        if top_rect.is_null() || bottom_rect.is_null() {
-            unsafe {
-                DeleteObject(region as _);
-                if !top_rect.is_null() {
-                    DeleteObject(top_rect as _);
-                }
-                if !bottom_rect.is_null() {
-                    DeleteObject(bottom_rect as _);
-                }
+        for &(left, top, right, bottom) in rects {
+            let next = unsafe { CreateRectRgn(left, top, right, bottom) };
+            if next.is_null() {
+                unsafe { DeleteObject(region as _) };
+                return Err("apply_region: CreateRectRgn failed".to_string());
             }
-            return Err("apply_region: CreateRectRgn failed".to_string());
-        }
-        let combined = unsafe { CombineRgn(region, top_rect, bottom_rect, RGN_OR) };
-        unsafe {
-            DeleteObject(top_rect as _);
-            DeleteObject(bottom_rect as _);
-        }
-        if combined == 0 {
-            unsafe {
-                DeleteObject(region as _);
+            let combined = unsafe { CombineRgn(region, region, next, RGN_OR) };
+            unsafe { DeleteObject(next as _) };
+            if combined == 0 {
+                unsafe { DeleteObject(region as _) };
+                return Err("apply_region: CombineRgn failed".to_string());
             }
-            return Err("apply_region: CombineRgn failed".to_string());
         }
         // `bRedraw = 0`: the region only clips the existing WebView2 surface;
         // forcing a repaint here is what flashed the bar.
@@ -1380,9 +1529,8 @@ fn apply_region(
         // child repaint on every region change is exactly the flash this
         // function was changed to avoid.
         diag::write(&format!(
-            "region: window={}x{} margin={margin} top={},{},{},{} bottom={},{},{},{} SetWindowRgn={ok}",
-            width, height, top_left, top_top, top_right, top_bottom, bottom_left, bottom_top,
-            bottom_right, bottom_bottom,
+            "region: window={}x{} rects={rects:?} SetWindowRgn={ok}",
+            width, height,
         ));
         if ok == 0 {
             unsafe {
@@ -1394,7 +1542,7 @@ fn apply_region(
     }
     #[cfg(not(windows))]
     {
-        let _ = (controls, width, height, bands, margin);
+        let _ = (controls, width, height, rects);
         Ok(())
     }
 }
@@ -2392,9 +2540,10 @@ pub fn player_ui_mode(
 pub fn overlay_set_expanded(
     app: AppHandle,
     expanded: bool,
+    rects: Vec<OverlayRect>,
     state: State<'_, OverlayState>,
 ) -> Result<(), String> {
-    state.set_expanded(&app, expanded);
+    state.set_expanded(&app, expanded, rects);
     Ok(())
 }
 
@@ -2518,6 +2667,62 @@ mod tests {
     }
 
     #[test]
+    fn css_overlay_rects_scale_clip_and_share_region_hit_geometry() {
+        let rect = OverlayRect {
+            x: 10.25,
+            y: 20.25,
+            w: 30.25,
+            h: 10.25,
+        };
+        assert_eq!(
+            css_rect_to_physical(rect, 1.5, 200, 100),
+            Some((15, 30, 61, 46))
+        );
+
+        let clipped = OverlayRect {
+            x: -5.0,
+            y: 70.0,
+            w: 20.0,
+            h: 40.0,
+        };
+        assert_eq!(
+            css_rect_to_physical(clipped, 2.0, 200, 200),
+            Some((0, 140, 30, 200))
+        );
+        assert_eq!(
+            css_rect_to_physical(
+                OverlayRect {
+                    x: 20.0,
+                    y: 20.0,
+                    w: 0.0,
+                    h: 8.0,
+                },
+                2.0,
+                200,
+                200,
+            ),
+            None,
+        );
+
+        let floating = OverlayRect {
+            x: 700.25,
+            y: 120.25,
+            w: 30.25,
+            h: 10.25,
+        };
+        let bands = active_bands(1600, 300, 1.0, false);
+        let regions = build_region_rects(1600, 300, bands, 0, 1.5, &[floating]);
+        let scaled = regions[2];
+        assert_eq!(scaled, (1050, 180, 1096, 196));
+        assert!(regions.iter().any(|&region| point_in_region_rect((1050, 180), region)));
+        assert!(regions.iter().any(|&region| point_in_region_rect((1095, 195), region)));
+        assert!(!regions.iter().any(|&region| point_in_region_rect((1096, 195), region)));
+        assert!(!regions.iter().any(|&region| point_in_region_rect((1095, 196), region)));
+        // The dynamic rectangle is outside both the corner strip and the bar.
+        assert!(!regions.iter().any(|&region| point_in_region_rect((1000, 150), region)));
+    }
+
+    #[test]
     fn geometry_hysteresis_ignores_one_pixel_of_jitter() {
         let target = (10, 20, 300, 200);
         assert!(geometry_needs_move(None, target));
@@ -2529,20 +2734,90 @@ mod tests {
         assert!(geometry_needs_move(Some((10, 20, 300, 202)), target));
     }
 
+    fn exhaust_budget(budget: &mut MoveBudget, start: Instant) -> MoveRetry {
+        for _ in 0..MAX_MOVES_PER_SECOND {
+            assert_eq!(budget.request(start), MoveDecision::Apply);
+        }
+        let MoveDecision::Schedule(retry) = budget.request(start + Duration::from_millis(650)) else {
+            panic!("first skipped move must schedule a trailing present");
+        };
+        retry
+    }
+
     #[test]
     fn move_budget_caps_moves_per_second() {
         let mut budget = MoveBudget::default();
         let start = Instant::now();
-        let mut allowed = 0;
-        for _ in 0..MAX_MOVES_PER_SECOND + 10 {
-            if budget.allows(start) {
-                budget.record();
-                allowed += 1;
-            }
+        let retry = exhaust_budget(&mut budget, start);
+        assert_eq!(retry.deadline, start + Duration::from_secs(1));
+        for ms in 651..1000 {
+            assert_eq!(
+                budget.request(start + Duration::from_millis(ms)),
+                MoveDecision::Coalesced
+            );
         }
-        assert_eq!(allowed, MAX_MOVES_PER_SECOND);
-        // The next second starts a fresh budget.
-        assert!(budget.allows(start + Duration::from_secs(1)));
+        assert_eq!(budget.request(retry.deadline), MoveDecision::Apply);
+        assert!(!budget.take_retry(retry));
+    }
+
+    fn playing_with_pending_move() -> (OverlayState, MoveRetry) {
+        let state = OverlayState::new();
+        let start = Instant::now();
+        let retry = {
+            let mut inner = state.lock();
+            inner.mode = UiMode::Player;
+            inner.controls_shown = true;
+            inner.sync = Some(video(10.0, 20.0, 640.0, 360.0));
+            exhaust_budget(&mut inner.move_budget, start)
+        };
+        (state, retry)
+    }
+
+    #[test]
+    fn trailing_move_is_due_once_and_cannot_rearm_itself() {
+        for delay in [Duration::ZERO, Duration::from_secs(3)] {
+            let (state, retry) = playing_with_pending_move();
+            assert!(!state.take_move_retry(retry, retry.deadline - Duration::from_millis(1)));
+            let now = retry.deadline + delay;
+            assert!(state.take_move_retry(retry, now));
+            assert!(!state.take_move_retry(retry, now));
+            assert_eq!(state.lock().move_budget.request(now), MoveDecision::Apply);
+        }
+    }
+
+    #[test]
+    fn late_move_cannot_consume_a_retry_from_another_window_or_playback() {
+        let mut budget = MoveBudget::default();
+        let start = Instant::now();
+        let old = exhaust_budget(&mut budget, start);
+        let delayed = exhaust_budget(&mut budget, old.deadline);
+        assert!(!budget.take_retry(old));
+        budget.reset();
+        // Even two playbacks with identical clock samples have distinct tickets.
+        let current = exhaust_budget(&mut budget, old.deadline);
+        assert_eq!(delayed.deadline, current.deadline);
+        assert!(!budget.take_retry(delayed));
+        assert!(budget.take_retry(current));
+    }
+
+    #[test]
+    fn trailing_move_never_reenters_or_revives_hidden_controls() {
+        let blocked = |change: fn(&mut Inner)| {
+            let (state, retry) = playing_with_pending_move();
+            change(&mut state.lock());
+            assert!(!state.take_move_retry(retry, retry.deadline));
+            assert!(state.lock().move_budget.pending.is_none());
+        };
+        blocked(|inner| inner.applying_geometry = true);
+        blocked(|inner| inner.suspended = true);
+        blocked(|inner| inner.controls_shown = false);
+        blocked(|inner| inner.mode = UiMode::App);
+        blocked(|inner| inner.sync = Some(VideoSync::hidden(2)));
+        blocked(|inner| inner.sync = Some(video(0.0, 0.0, 0.0, 360.0)));
+
+        let (state, retry) = playing_with_pending_move();
+        state.stop_wake();
+        assert!(!state.take_move_retry(retry, retry.deadline));
     }
 
     #[test]

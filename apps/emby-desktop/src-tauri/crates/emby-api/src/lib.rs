@@ -6,8 +6,8 @@
 //! - Every call is `async` and uses one shared [`reqwest::Client`] supplied by
 //!   the caller, so the UI thread is never blocked by I/O.
 //! - Access tokens are only sent in headers or in the `api_key` query parameter
-//!   of playback/image URLs. They are never written to logs or error messages:
-//!   [`redact_url`] strips query strings and credentials, and the session type
+//!   of same-origin playback/image URLs. They never appear in logs or errors:
+//!   [`url::redact_url`] strips query strings and credentials, and the session type
 //!   has a redacting [`std::fmt::Debug`] implementation.
 //! - Response DTOs mirror the Emby (PascalCase) field names; the types returned
 //!   to the frontend serialize as camelCase as required by the TypeScript

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { EmbyItem, EmbyMediaStream, EmbyPerson, EmbyPlaybackTarget, EmbySession } from "../emby/contract";
-import type { PlaybackMeta } from "../player/contract";
 import { findTrackIndexByChoice, readTrackPreference, writeTrackPreference } from "../player/trackPreference";
 import type { TrackChoice, TrackPreference } from "../player/trackPreference";
 import type { EmbyLibraryItem, UserDataPatch } from "../emby/useEmby";
@@ -13,14 +12,13 @@ import {
   audioStreamSummary,
   displayTitleModifiers,
   mediaStreamLabel,
-  playbackMeta,
+  sessionItemScope,
   formatCommunityRating,
   formatPremiereDate,
   formatRemainingTicks,
   formatRuntimeTicks,
   itemEpisodeLabel,
   itemProgress,
-  itemStartSeconds,
   itemYearLabel,
   seriesStatusLabel,
   subtitleStreamSummary,
@@ -38,16 +36,8 @@ interface DetailScreenProps {
   session: EmbySession | null;
   desktop: boolean;
   onBack: () => void;
-  /**
-   * Start playback. `queue` lists the items to auto-play in order (starting
-   * with the one just opened); `trackScope` keys the remembered track choice.
-   */
-  onPlay: (
-    target: EmbyPlaybackTarget,
-    meta: PlaybackMeta,
-    queue?: EmbyLibraryItem[],
-    trackScope?: string,
-  ) => void;
+  /** The shell derives the queue, item metadata and track scope from this item. */
+  onPlay: (target: EmbyPlaybackTarget, item: EmbyLibraryItem) => void;
   /** A "more like this" poster. */
   onOpenItem: (item: EmbyLibraryItem) => void;
   /** A cast member: open their filmography. */
@@ -741,7 +731,7 @@ export default function DetailScreen({
   onUserData,
 }: DetailScreenProps) {
   const detail = useEmbyDetail(itemId, seed, desktop && Boolean(session));
-  const playback = usePlaybackLauncher();
+  const playback = usePlaybackLauncher(session);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [pendingEpisodeId, setPendingEpisodeId] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<"played" | "favorite" | null>(null);
@@ -758,7 +748,7 @@ export default function DetailScreen({
     ? itemPatch?.favorite ?? item.userData.favorite === true
     : false;
   const isSeries = item?.type === "Series";
-  const episodes = useEmbyEpisodes(isSeries ? item.id : null, desktop && Boolean(session));
+  const episodes = useEmbyEpisodes(isSeries ? item.id : null, session);
   /**
    * Series page's primary action, Plex/Emby style: resume the episode with a
    * saved position, otherwise the first unplayed one, otherwise start over.
@@ -817,23 +807,16 @@ export default function DetailScreen({
 
   const startPlayback = async () => {
     if (!item || playback.pending || !isPlayableItemType(item.type)) return;
-    const target = await playback.launch(item.id, itemStartSeconds(item));
-    if (target) {
-      onPlay(target, playbackMeta(item, target.chapters), [item], item.id);
-    }
+    const target = await playback.launch(item.id);
+    if (target) onPlay(target, item);
   };
 
-  const playEpisode = async (episode: EmbyLibraryItem) => {
+  const playEpisode = async (episode: EmbyLibraryItem, restart = false) => {
     if (!item || playback.pending) return;
     setPendingEpisodeId(episode.id);
-    const target = await playback.launch(episode.id, itemStartSeconds(episode));
+    const target = await playback.launch(episode.id, restart ? 0 : undefined);
     setPendingEpisodeId(null);
-    if (!target) return;
-    // Episodes after this one follow automatically; track choice is per series.
-    const list = episodes.items.length > 0 ? episodes.items : [episode];
-    const index = list.findIndex((entry) => entry.id === episode.id);
-    const queue = index >= 0 ? list.slice(index) : [episode];
-    onPlay(target, playbackMeta(episode, target.chapters), queue, item.id);
+    if (target) onPlay(target, episode);
   };
 
   const toggleEpisodeWatched = async (episode: EmbyLibraryItem, played: boolean) => {
@@ -999,7 +982,7 @@ export default function DetailScreen({
               <button
                 className="button button--primary button--large"
                 type="button"
-                onClick={() => void playEpisode(nextEpisode.episode)}
+                onClick={() => void playEpisode(nextEpisode.episode, nextEpisode.mode === "restart")}
                 disabled={playback.pending || Boolean(pendingEpisodeId) || episodesInitialLoading}
               >
                 {playback.pending || pendingEpisodeId ? (
@@ -1066,7 +1049,13 @@ export default function DetailScreen({
             {item.type === "MusicAlbum" && <span className="detail-hint">音乐专辑暂不支持播放。</span>}
           </div>
 
-          <TrackPickers scope={item.id} streams={trackStreams} series={isSeries} />
+          {session && (
+            <TrackPickers
+              scope={sessionItemScope(session, item.seriesId ?? item.id)}
+              streams={trackStreams}
+              series={isSeries}
+            />
+          )}
 
           {playback.error && <ErrorNotice message={playback.error} />}
           {actionError && <ErrorNotice message={actionError} />}

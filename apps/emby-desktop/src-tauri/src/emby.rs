@@ -11,10 +11,11 @@
 //!
 //! All commands are `async fn`: Tauri runs them on its tokio runtime, never on
 //! the UI thread. Session storage is a tiny JSON file, so its I/O is done
-//! inline. Tokens are never logged or returned as standalone fields; playback
-//! and image URLs do carry `api_key`, because Emby requires it.
+//! inline. Tokens are never logged or returned as standalone fields; same-origin
+//! playback and image URLs can carry `api_key`.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use emby_api::{
@@ -34,7 +35,7 @@ const BOOT_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(3), Duration::from
 #[cfg(test)]
 const BOOT_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(10), Duration::from_millis(20)];
 
-/// Event emitted when a running command receives a 401. The frontend must
+/// Event emitted on the first 401 for the active session. The frontend must
 /// treat this as a signed-out transition and stop playback.
 pub const EMBY_SESSION_EVENT: &str = "emby-session";
 
@@ -181,48 +182,44 @@ impl fmt::Display for EmbyCommandError {
 
 impl std::error::Error for EmbyCommandError {}
 
-/// Cached boot outcome. The active session itself lives only in
-/// `EmbyService::session`; this type keeps the signed-out result and its safe
-/// prefill hints, so a token rejection cannot leave a second, stale session
-/// object behind.
-#[derive(Clone, Debug)]
+/// The cached boot outcome owns the only active session. Each successful login
+/// gets a fresh Arc, even if Emby returns the same token for the same device.
+#[derive(Debug)]
 struct BootState {
-    status: SessionStatus,
+    session: Option<Arc<StoredSession>>,
     reason: SessionReason,
     last_server: Option<String>,
     last_user_name: Option<String>,
 }
 
 impl BootState {
-    fn signed_in(session: &StoredSession) -> Self {
+    fn signed_in(session: StoredSession) -> Self {
         Self {
-            status: SessionStatus::SignedIn,
             reason: SessionReason::NoSession,
             last_server: Some(session.server_url.clone()),
             last_user_name: Some(session.user_name.clone()),
+            session: Some(Arc::new(session)),
         }
     }
 
     fn signed_out(reason: SessionReason, session: Option<&StoredSession>) -> Self {
         Self {
-            status: SessionStatus::SignedOut,
+            session: None,
             reason,
             last_server: session.map(|session| session.server_url.clone()),
             last_user_name: session.map(|session| session.user_name.clone()),
         }
     }
 
-    /// Combine the cached status with the one active session. `boot.session`
-    /// is therefore derived on every read instead of being copied at boot.
-    fn view(&self, session: Option<&StoredSession>) -> SessionBoot {
+    fn view(&self) -> SessionBoot {
         SessionBoot {
-            status: self.status,
-            reason: self.reason,
-            session: if self.status == SessionStatus::SignedIn {
-                session.map(StoredSession::public)
+            status: if self.session.is_some() {
+                SessionStatus::SignedIn
             } else {
-                None
+                SessionStatus::SignedOut
             },
+            reason: self.reason,
+            session: self.session.as_deref().map(StoredSession::public),
             last_server: self.last_server.clone(),
             last_user_name: self.last_user_name.clone(),
         }
@@ -247,14 +244,117 @@ enum ProbeOutcome {
     Fatal(SessionReason),
 }
 
+/// One async lock serializes boot, login, logout and 401 invalidation, including
+/// their file operations. Ordinary API calls only take an Arc snapshot under it.
+struct SessionState {
+    store: SessionStore,
+    boot: Option<BootState>,
+    /// Original sign-out reason to restore once a failed deletion succeeds.
+    pending_clear: Option<SessionReason>,
+}
+
+impl SessionState {
+    fn new(store: SessionStore) -> Self {
+        Self {
+            store,
+            boot: None,
+            pending_clear: None,
+        }
+    }
+
+    fn current(&self) -> Option<&Arc<StoredSession>> {
+        self.boot.as_ref()?.session.as_ref()
+    }
+
+    async fn boot(
+        &mut self,
+        force: bool,
+        http: &emby_api::HttpClient,
+        device_name: &str,
+    ) -> SessionBoot {
+        if let Some(cached) = &self.boot {
+            // A retry queued behind a successful login must not probe it again.
+            if !force || cached.session.is_some() {
+                return cached.view();
+            }
+        }
+        if let Some(reason) = self.pending_clear {
+            // Retry removal, never restore credentials the user tried to delete.
+            return self.clear_local(reason).view();
+        }
+        let state = probe_stored_session(&self.store, http, device_name).await;
+        let cached = self.boot.insert(state);
+        if cached.reason == SessionReason::TokenRejected {
+            return self.clear_local(SessionReason::TokenRejected).view();
+        }
+        cached.view()
+    }
+
+    fn remember(&mut self, session: StoredSession) -> Result<EmbySession, EmbyCommandError> {
+        // Publish only after atomic rename. A failed replacement leaves the
+        // previous session and its cached boot result intact.
+        self.store.save(&session).map_err(|err| {
+            EmbyCommandError::new(
+                SessionReason::StorageError,
+                format!("登录成功，但无法保存会话：{err}"),
+            )
+        })?;
+        let public = session.public();
+        self.boot = Some(BootState::signed_in(session));
+        self.pending_clear = None;
+        Ok(public)
+    }
+
+    fn clear_local(&mut self, reason: SessionReason) -> &BootState {
+        // Keep the safe prefill hints, even across repeated deletion failures.
+        let boot = self.boot.get_or_insert_with(|| BootState::signed_out(reason, None));
+        boot.session = None;
+        boot.reason = reason;
+        self.pending_clear = match self.store.clear() {
+            Ok(()) => None,
+            Err(err) => {
+                eprintln!("[emby] could not clear the local session: {err}");
+                boot.reason = SessionReason::StorageError;
+                Some(reason)
+            }
+        };
+        boot
+    }
+
+    fn reject(&mut self, request: &Arc<StoredSession>) -> Option<SessionEvent> {
+        if !Arc::ptr_eq(self.current()?, request) {
+            return None;
+        }
+        let boot = self.clear_local(SessionReason::TokenRejected);
+        Some(SessionEvent {
+            status: SessionStatus::SignedOut,
+            reason: boot.reason,
+            message: if boot.reason == SessionReason::StorageError {
+                "登录已过期，但无法删除本地登录凭据，请检查磁盘权限。".to_string()
+            } else {
+                AUTH_EXPIRED.to_string()
+            },
+        })
+    }
+
+    fn logout_local(&mut self) -> Result<SessionBoot, EmbyCommandError> {
+        let boot = self.clear_local(SessionReason::NoSession);
+        if boot.reason == SessionReason::StorageError {
+            return Err(EmbyCommandError::new(
+                SessionReason::StorageError,
+                "无法删除本地登录凭据，重启后可能自动登录。请检查磁盘权限后重试。",
+            ));
+        }
+        Ok(boot.view())
+    }
+}
+
 /// Managed state for every `emby_*` command.
 pub struct EmbyService {
     http: emby_api::HttpClient,
-    store: SessionStore,
     device_name: String,
     app: AppHandle,
-    session: Mutex<Option<StoredSession>>,
-    boot: Mutex<Option<BootState>>,
+    sessions: Mutex<SessionState>,
 }
 
 impl EmbyService {
@@ -266,63 +366,19 @@ impl EmbyService {
         let http = emby_api::default_http_client().map_err(|err| err.to_string())?;
         Ok(Self {
             http,
-            store: SessionStore::new(dir),
             device_name: emby_api::default_device_name(),
             app: app.clone(),
-            session: Mutex::new(None),
-            boot: Mutex::new(None),
+            sessions: Mutex::new(SessionState::new(SessionStore::new(dir))),
         })
     }
 
-    /// Single-flight boot. A successful result is cached; a signed-out result
-    /// is also cached for the initial mount, but `force = true` allows the
-    /// login page's retry action to run the flow again.
     async fn boot(&self, force: bool) -> SessionBoot {
-        let mut slot = self.boot.lock().await;
-        if !force {
-            if let Some(existing) = slot.as_ref() {
-                let session = self.current_session().await;
-                return existing.view(session.as_ref());
-            }
-        }
-        let state = self.boot_once().await;
-        *slot = Some(state.clone());
-        let session = self.current_session().await;
-        state.view(session.as_ref())
+        let mut sessions = self.sessions.lock().await;
+        sessions.boot(force, &self.http, &self.device_name).await
     }
 
-    async fn boot_once(&self) -> BootState {
-        let (state, session) = boot_session(&self.store, &self.http, &self.device_name).await;
-        self.set_session(session).await;
-        state
-    }
-
-    async fn set_session(&self, session: Option<StoredSession>) {
-        *self.session.lock().await = session;
-    }
-
-    async fn current_session(&self) -> Option<StoredSession> {
-        self.session.lock().await.clone()
-    }
-
-    async fn remember(&self, session: StoredSession) {
-        self.set_session(Some(session.clone())).await;
-        self.set_boot(BootState::signed_in(&session)).await;
-    }
-
-    async fn set_boot(&self, state: BootState) {
-        *self.boot.lock().await = Some(state);
-    }
-
-    async fn forget_local(&self) {
-        self.set_session(None).await;
-        if let Err(err) = self.store.clear() {
-            eprintln!("[emby] could not clear the local session: {err}");
-        }
-    }
-
-    async fn require_session(&self) -> Result<StoredSession, EmbyCommandError> {
-        self.current_session().await.ok_or_else(|| {
+    async fn require_session(&self) -> Result<Arc<StoredSession>, EmbyCommandError> {
+        self.sessions.lock().await.current().cloned().ok_or_else(|| {
             EmbyCommandError::new(SessionReason::NoSession, "尚未登录 Emby 服务器")
         })
     }
@@ -359,28 +415,14 @@ impl EmbyService {
         EmbyCommandError::new(reason, err.to_string())
     }
 
-    /// Drops the in-memory session and emits the signed-out event on the first
-    /// 401; concurrent commands see no session and do not emit again.
-    async fn fail(&self, err: ApiError) -> EmbyCommandError {
-        if err.kind() == ApiErrorKind::TokenExpired {
-            return self.handle_token_rejected().await;
+    async fn fail(&self, session: &Arc<StoredSession>, err: ApiError) -> EmbyCommandError {
+        if err.kind() != ApiErrorKind::TokenExpired {
+            return Self::command_error(err);
         }
-        Self::command_error(err)
-    }
-
-    async fn handle_token_rejected(&self) -> EmbyCommandError {
-        let session = self.session.lock().await.take();
-        if let Some(session) = session {
-            if let Err(err) = self.store.clear() {
-                eprintln!("[emby] could not clear a rejected session: {err}");
-            }
-            let state = BootState::signed_out(SessionReason::TokenRejected, Some(&session));
-            self.set_boot(state).await;
-            let event = SessionEvent {
-                status: SessionStatus::SignedOut,
-                reason: SessionReason::TokenRejected,
-                message: AUTH_EXPIRED.to_string(),
-            };
+        // Queue the event before a newer login can be published. A stale or
+        // duplicate 401 fails its own command without signing anyone out.
+        let mut sessions = self.sessions.lock().await;
+        if let Some(event) = sessions.reject(session) {
             if let Err(err) = self.app.emit(EMBY_SESSION_EVENT, event) {
                 eprintln!("[emby] could not emit the session event: {err}");
             }
@@ -388,29 +430,25 @@ impl EmbyService {
         EmbyCommandError::new(SessionReason::TokenRejected, AUTH_EXPIRED)
     }
 
-    async fn logout(&self) -> SessionBoot {
-        let previous = self.current_session().await;
-        if let Some(session) = previous.as_ref() {
+    async fn logout(&self) -> Result<SessionBoot, EmbyCommandError> {
+        let mut sessions = self.sessions.lock().await;
+        if let Some(session) = sessions.current() {
             // Best effort: an unreachable server must not keep the local
             // session (or the UI) signed in.
             if let Err(err) = self.client(session).logout().await {
                 eprintln!("[emby] logout request failed: {err}");
             }
         }
-        self.forget_local().await;
-        let state = BootState::signed_out(SessionReason::NoSession, previous.as_ref());
-        self.set_boot(state.clone()).await;
-        state.view(None)
+        sessions.logout_local()
     }
 }
 
-/// Pure(ish) boot pass, kept separate from the Tauri handle so it can be
-/// exercised with the loopback mock server in tests.
-async fn boot_session(
+/// Load and probe only. SessionState owns all changes to the active credential.
+async fn probe_stored_session(
     store: &SessionStore,
     http: &emby_api::HttpClient,
     device_name: &str,
-) -> (BootState, Option<StoredSession>) {
+) -> BootState {
     // One-shot migration from the previous storage layout: reading the session
     // is side-effect free, so deleting the legacy copies is an explicit
     // boot-time action.
@@ -421,11 +459,11 @@ async fn boot_session(
         Ok(session) => session,
         Err(err) => {
             eprintln!("[emby] session boot storage error: {err}");
-            return (BootState::signed_out(SessionReason::StorageError, None), None);
+            return BootState::signed_out(SessionReason::StorageError, None);
         }
     };
     let Some(session) = session else {
-        return (BootState::signed_out(SessionReason::NoSession, None), None);
+        return BootState::signed_out(SessionReason::NoSession, None);
     };
 
     let client = EmbyClient::with_token(
@@ -441,23 +479,14 @@ async fn boot_session(
     let attempts = BOOT_RETRY_DELAYS.len() + 1;
     for attempt in 0..attempts {
         match probe_token(&client, &session).await {
-            ProbeOutcome::Valid => return (BootState::signed_in(&session), Some(session)),
+            ProbeOutcome::Valid => return BootState::signed_in(session),
             ProbeOutcome::TokenRejected => {
-                if let Err(err) = store.clear() {
-                    eprintln!("[emby] could not clear a rejected session: {err}");
-                }
-                return (
-                    BootState::signed_out(SessionReason::TokenRejected, Some(&session)),
-                    None,
-                );
+                return BootState::signed_out(SessionReason::TokenRejected, Some(&session));
             }
             ProbeOutcome::NotFound => {
                 // 404 is not proof that the token is invalid. Do not delete the
                 // only stored credential because a proxy path or server changed.
-                return (
-                    BootState::signed_out(SessionReason::ServerError, Some(&session)),
-                    None,
-                );
+                return BootState::signed_out(SessionReason::ServerError, Some(&session));
             }
             ProbeOutcome::Retryable(reason) => {
                 final_reason = reason;
@@ -469,12 +498,12 @@ async fn boot_session(
                 }
             }
             ProbeOutcome::Fatal(reason) => {
-                return (BootState::signed_out(reason, Some(&session)), None);
+                return BootState::signed_out(reason, Some(&session));
             }
         }
     }
 
-    (BootState::signed_out(final_reason, Some(&session)), None)
+    BootState::signed_out(final_reason, Some(&session))
 }
 
 /// Validates the stored token through the shared client.
@@ -516,7 +545,10 @@ pub async fn emby_login(
         ));
     }
 
-    let device_id = state
+    // Serialize the entire login, including device-id creation and the remote
+    // request, with boot/retry, logout and conditional invalidation.
+    let mut sessions = state.sessions.lock().await;
+    let device_id = sessions
         .store
         .device_id()
         .map_err(|err| EmbyCommandError::new(SessionReason::StorageError, err.to_string()))?;
@@ -540,21 +572,7 @@ pub async fn emby_login(
         access_token: outcome.access_token,
         version: SESSION_VERSION,
     };
-    // Do not keep a session the next launch cannot read: the login page would
-    // show an error while every command ran signed in, then a restart would
-    // silently lose it. The disk write is part of the login contract.
-    state.remember(session.clone()).await;
-    if let Err(err) = state.store.save(&session) {
-        state.set_session(None).await;
-        state
-            .set_boot(BootState::signed_out(SessionReason::StorageError, Some(&session)))
-            .await;
-        return Err(EmbyCommandError::new(
-            SessionReason::StorageError,
-            format!("登录成功，但无法保存会话：{err}"),
-        ));
-    }
-    Ok(session.public())
+    sessions.remember(session)
 }
 
 #[tauri::command]
@@ -567,7 +585,7 @@ pub async fn emby_session_boot(
 
 #[tauri::command]
 pub async fn emby_logout(state: State<'_, EmbyService>) -> Result<SessionBoot, EmbyCommandError> {
-    Ok(state.logout().await)
+    state.logout().await
 }
 
 #[tauri::command]
@@ -576,7 +594,7 @@ pub async fn emby_views(state: State<'_, EmbyService>) -> Result<Vec<EmbyView>, 
     let client = state.client(&session);
     match client.views(&session.user_id).await {
         Ok(views) => Ok(views),
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -592,7 +610,7 @@ pub async fn emby_items(
             with_image_urls(&client, &mut page.items);
             Ok(page)
         }
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -609,7 +627,7 @@ pub async fn emby_resume(
             with_image_urls(&client, &mut page.items);
             Ok(page)
         }
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -625,7 +643,7 @@ pub async fn emby_item(
             with_image_urls(&client, std::slice::from_mut(&mut item));
             Ok(item)
         }
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -643,7 +661,7 @@ pub async fn emby_similar(
             with_image_urls(&client, &mut page.items);
             Ok(page)
         }
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -661,7 +679,7 @@ pub async fn emby_person_items(
             with_image_urls(&client, &mut page.items);
             Ok(page)
         }
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -675,7 +693,7 @@ pub async fn emby_set_played(
     let client = state.client(&session);
     match client.set_played(&session.user_id, &id, played).await {
         Ok(()) => Ok(()),
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -689,7 +707,7 @@ pub async fn emby_set_favorite(
     let client = state.client(&session);
     match client.set_favorite(&session.user_id, &id, favorite).await {
         Ok(()) => Ok(()),
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -702,7 +720,7 @@ pub async fn emby_delete_info(
     let client = state.client(&session);
     match client.delete_info(&id).await {
         Ok(paths) => Ok(paths),
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -715,7 +733,7 @@ pub async fn emby_delete_items(
     let client = state.client(&session);
     match client.delete_items(&ids).await {
         Ok(()) => Ok(()),
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -728,7 +746,7 @@ pub async fn emby_remote_search(
     let client = state.client(&session);
     match client.remote_search(&req).await {
         Ok(results) => Ok(results),
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -741,7 +759,7 @@ pub async fn emby_apply_remote_search(
     let client = state.client(&session);
     match client.apply_remote_search(&req).await {
         Ok(()) => Ok(()),
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -757,7 +775,7 @@ pub async fn emby_remote_search_image(
     let client = state.client(&session);
     match client.remote_search_image_url(&image_url, provider.as_deref()) {
         Ok(url) => Ok(url),
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -770,7 +788,7 @@ pub async fn emby_playback_target(
     let client = state.client(&session);
     match client.playback_target(&session.user_id, &req).await {
         Ok(target) => Ok(target),
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -783,7 +801,7 @@ pub async fn emby_report_playback(
     let client = state.client(&session);
     match client.report_playback(&req).await {
         Ok(()) => Ok(()),
-        Err(err) => Err(state.fail(err).await),
+        Err(err) => Err(state.fail(&session, err).await),
     }
 }
 
@@ -873,6 +891,88 @@ mod tests {
         (SessionStore::new(&dir), dir)
     }
 
+    fn boot_once(store: &SessionStore) -> SessionBoot {
+        let mut sessions = SessionState::new(store.clone());
+        let http = emby_api::default_http_client().unwrap();
+        tauri::async_runtime::block_on(sessions.boot(false, &http, "test"))
+    }
+
+    #[test]
+    fn stale_401_cannot_clear_a_new_login_even_with_identical_credentials() {
+        let (store, dir) = temp_store("stale-401");
+        let mut sessions = SessionState::new(store);
+        let session = test_session("https://emby.test");
+        sessions.remember(session.clone()).unwrap();
+        let old = sessions.current().unwrap().clone();
+        sessions.remember(session.clone()).unwrap();
+        let current = sessions.current().unwrap().clone();
+
+        assert!(sessions.reject(&old).is_none());
+        assert!(Arc::ptr_eq(sessions.current().unwrap(), &current));
+        assert_eq!(sessions.store.load().unwrap(), Some(session.clone()));
+        let http = emby_api::default_http_client().unwrap();
+        let boot = tauri::async_runtime::block_on(sessions.boot(true, &http, "test"));
+        assert_eq!(boot.status, SessionStatus::SignedIn);
+        assert_eq!(boot.session, Some(session.public()));
+
+        let event = sessions.reject(&current).expect("first current 401");
+        assert_eq!(event.reason, SessionReason::TokenRejected);
+        assert!(sessions.reject(&current).is_none());
+        assert!(sessions.current().is_none());
+        assert!(!sessions.store.session_path().exists());
+        let boot = tauri::async_runtime::block_on(sessions.boot(false, &http, "test"));
+        assert_eq!(boot.status, SessionStatus::SignedOut);
+        assert_eq!(boot.reason, SessionReason::TokenRejected);
+        assert_eq!(boot.last_user_name.as_deref(), Some("alice"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_login_save_does_not_publish_the_replacement() {
+        let (store, dir) = temp_store("login-save");
+        let mut sessions = SessionState::new(store);
+        let original = test_session("https://one.test");
+        sessions.remember(original.clone()).unwrap();
+        let active = sessions.current().unwrap().clone();
+        // Block the atomic writer without damaging the old session file.
+        std::fs::create_dir(dir.join("session.json.tmp")).unwrap();
+        let err = sessions
+            .remember(test_session("https://two.test"))
+            .unwrap_err();
+        assert_eq!(err.reason, SessionReason::StorageError);
+        assert!(Arc::ptr_eq(sessions.current().unwrap(), &active));
+        assert_eq!(sessions.store.load().unwrap(), Some(original));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn logout_clear_failure_is_reported_and_retry_cannot_restore_credentials() {
+        let (store, dir) = temp_store("logout-clear");
+        let mut sessions = SessionState::new(store);
+        let session = test_session("https://emby.test");
+        sessions.remember(session.clone()).unwrap();
+        let path = sessions.store.session_path();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let err = sessions.logout_local().unwrap_err();
+        assert_eq!(err.reason, SessionReason::StorageError);
+        assert!(sessions.current().is_none());
+        let http = emby_api::default_http_client().unwrap();
+        let boot = tauri::async_runtime::block_on(sessions.boot(false, &http, "test"));
+        assert_eq!(boot.status, SessionStatus::SignedOut);
+        assert_eq!(boot.reason, SessionReason::StorageError);
+        assert_eq!(boot.last_server.as_deref(), Some("https://emby.test"));
+
+        std::fs::remove_dir(&path).unwrap();
+        sessions.store.save(&session).unwrap();
+        let retry = tauri::async_runtime::block_on(sessions.boot(true, &http, "test"));
+        assert_eq!(retry.status, SessionStatus::SignedOut);
+        assert_eq!(retry.reason, SessionReason::NoSession);
+        assert_eq!(retry.last_user_name.as_deref(), Some("alice"));
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn probe_401_is_token_rejected() {
         let (url, server) = spawn_status_server("401 Unauthorized");
@@ -921,11 +1021,10 @@ mod tests {
         let (store, dir) = temp_store("boot-401");
         let session = test_session(&url);
         store.save(&session).unwrap();
-        let http = emby_api::default_http_client().unwrap();
-        let (boot, memory) = tauri::async_runtime::block_on(boot_session(&store, &http, "test"));
+        let boot = boot_once(&store);
         assert_eq!(boot.status, SessionStatus::SignedOut);
         assert_eq!(boot.reason, SessionReason::TokenRejected);
-        assert!(memory.is_none());
+        assert!(boot.session.is_none());
         assert!(!store.session_path().exists());
         let _ = server.join();
         let _ = std::fs::remove_dir_all(dir);
@@ -937,11 +1036,10 @@ mod tests {
         let (store, dir) = temp_store("boot-404");
         let session = test_session(&url);
         store.save(&session).unwrap();
-        let http = emby_api::default_http_client().unwrap();
-        let (boot, memory) = tauri::async_runtime::block_on(boot_session(&store, &http, "test"));
+        let boot = boot_once(&store);
         assert_eq!(boot.status, SessionStatus::SignedOut);
         assert_eq!(boot.reason, SessionReason::ServerError);
-        assert!(memory.is_none());
+        assert!(boot.session.is_none());
         assert!(store.session_path().exists(), "sign-in credentials must be retained");
         let _ = server.join();
         let _ = std::fs::remove_dir_all(dir);
@@ -953,12 +1051,11 @@ mod tests {
         let (store, dir) = temp_store("boot-no-retry");
         let session = test_session(&url);
         store.save(&session).unwrap();
-        let http = emby_api::default_http_client().unwrap();
         let started = std::time::Instant::now();
-        let (boot, memory) = tauri::async_runtime::block_on(boot_session(&store, &http, "test"));
+        let boot = boot_once(&store);
         assert_eq!(boot.status, SessionStatus::SignedOut);
         assert_eq!(boot.reason, SessionReason::ServerError);
-        assert!(memory.is_none());
+        assert!(boot.session.is_none());
         assert!(store.session_path().exists(), "a server error keeps the credentials");
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -974,11 +1071,10 @@ mod tests {
         let (store, dir) = temp_store("boot-unreachable");
         let session = test_session("http://127.0.0.1:1");
         store.save(&session).unwrap();
-        let http = emby_api::default_http_client().unwrap();
-        let (boot, memory) = tauri::async_runtime::block_on(boot_session(&store, &http, "test"));
+        let boot = boot_once(&store);
         assert_eq!(boot.status, SessionStatus::SignedOut);
         assert_eq!(boot.reason, SessionReason::Unreachable);
-        assert!(memory.is_none());
+        assert!(boot.session.is_none());
         assert!(store.session_path().exists(), "sign-in credentials must be retained");
         let _ = std::fs::remove_dir_all(dir);
     }

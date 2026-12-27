@@ -31,7 +31,7 @@ function reasonNotice(reason: EmbySessionReason | null): ReasonNotice | null {
     case "server_error":
       return { text: "无法连接服务器。", retryable: true };
     case "storage_error":
-      return { text: "无法读取本地登录信息。", retryable: true };
+      return { text: "无法访问本地登录信息，请检查文件权限后重试。", retryable: true };
     default:
       return null;
   }
@@ -118,7 +118,7 @@ export default function LoginScreen({
           </div>
         )}
 
-        {notice && (
+        {notice && !(loginError && reason === "storage_error") && (
           <div className="form-alert" role="alert">
             {notice.text}
           </div>
@@ -128,6 +128,7 @@ export default function LoginScreen({
           <button
             className="button button--secondary button--block"
             type="button"
+            disabled={pending}
             onClick={onRetry}
           >
             重试

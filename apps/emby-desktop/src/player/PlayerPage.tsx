@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -10,7 +10,7 @@ import {
 import type { OverlayAction, OverlayStateInput } from "../controls/contract";
 import type { EmbyPlaybackTarget } from "../emby/contract";
 import { embyImageUrl, embyItem } from "../emby/client";
-import { reportEmbyPlayback } from "../emby/playback";
+import { PlaybackReports } from "../emby/playback";
 import type { PlaybackMeta, PlayerStats, PlayerStatus, SkipIntroMode } from "./contract";
 import { invokePlayerStats, invokePlayerStop } from "./tauri";
 import {
@@ -18,7 +18,6 @@ import {
   readTrackPreference,
   writeTrackPreference,
 } from "./trackPreference";
-import type { TrackPreference } from "./trackPreference";
 import { usePlayer } from "./usePlayer";
 import { useVideoSync } from "./useVideoSync";
 
@@ -27,43 +26,26 @@ const OVERLAY_STATE_THROTTLE_MS = 250;
 /** Wide enough for the control bar's logo at 4K; the file is a transparent PNG. */
 const LOGO_MAX_WIDTH = 520;
 
-/**
- * Series id -> its `imageTags.Logo` (or null when it has none). Only episodes
- * without their own logo pay one request per series, and only once: the promise
- * is cached too, so StrictMode's double effect cannot fire two requests.
- */
-const seriesLogoTagCache = new Map<string, Promise<string | null>>();
-
-function seriesLogoTag(seriesId: string): Promise<string | null> {
-  const cached = seriesLogoTagCache.get(seriesId);
-  if (cached) return cached;
-  const pending = embyItem(seriesId).then((item) => item.imageTags.Logo ?? null);
-  seriesLogoTagCache.set(seriesId, pending);
-  pending.catch(() => seriesLogoTagCache.delete(seriesId));
-  return pending;
+// A resolved logo URL includes the login token. Only share lookups while this
+// player is mounted (including episode changes and StrictMode's effect replay).
+function createLogoLookup() {
+  const logos = new Map<string, Promise<string | null>>();
+  return (id: string, knownTag: string | null, cancelled: () => boolean) => {
+    const key = JSON.stringify([id, knownTag]);
+    const cached = logos.get(key);
+    if (cached) return cached;
+    const pending = (async () => {
+      const tag = knownTag ?? (await embyItem(id)).imageTags.Logo;
+      if (!tag || cancelled()) return null;
+      const url = await embyImageUrl({ itemId: id, imageType: "Logo", maxWidth: LOGO_MAX_WIDTH, tag });
+      return url.trim() || null;
+    })();
+    logos.set(key, pending);
+    void pending.catch(() => logos.delete(key));
+    return pending;
+  };
 }
 
-/** Built logo URLs, keyed by item + tag; the command itself is an IPC round-trip. */
-const logoUrlCache = new Map<string, Promise<string | null>>();
-
-function buildLogoUrl(itemId: string, tag: string): Promise<string | null> {
-  const key = `${itemId}:${tag}`;
-  const cached = logoUrlCache.get(key);
-  if (cached) return cached;
-  const pending = embyImageUrl({
-    itemId,
-    imageType: "Logo",
-    maxWidth: LOGO_MAX_WIDTH,
-    tag,
-  })
-    .then((url) => (url.trim() ? url : null))
-    .catch((reason: unknown) => {
-      console.warn("[player] could not build the logo URL", reason);
-      return null;
-    });
-  logoUrlCache.set(key, pending);
-  return pending;
-}
 /** Info-panel statistics cadence; runs only while that panel is open. */
 const STATS_POLL_MS = 1500;
 
@@ -86,9 +68,9 @@ interface PlayerPageProps {
   /** Series (or movie) id; keys the remembered audio/subtitle choice. */
   trackScope?: string | null;
   /** Start the next episode; resolves false when there is none. */
-  onNext?: () => Promise<boolean>;
+  onNext?: (signal: AbortSignal) => Promise<boolean>;
   /** Start the previous episode; resolves false when there is none. */
-  onPrevious?: () => Promise<boolean>;
+  onPrevious?: (signal: AbortSignal) => Promise<boolean>;
   /**
    * The shell's last launch failure, i.e. it could not obtain a playable URL
    * from the server (PlaybackInfo). Episode stepping bypasses the browsing
@@ -134,7 +116,7 @@ export default function PlayerPage({
     error,
     isFullscreen,
     open,
-    togglePlayback,
+    togglePlayback: togglePause,
     seek,
     setVolume,
     toggleMuted,
@@ -144,39 +126,39 @@ export default function PlayerPage({
 
   const pageRef = useRef<HTMLElement>(null);
   const slotRef = useRef<HTMLDivElement>(null);
-  const autoOpenedRef = useRef<string | null>(null);
-  const startReportedRef = useRef(false);
-  const stopReportedRef = useRef(false);
-  const positionRef = useRef(0);
-  /** Latest mute state, for reports sent outside a render (stop/unmount). */
-  const mutedRef = useRef(false);
-  const lastStatusRef = useRef<PlayerStatus>("idle");
   const overlayActionRef = useRef<(action: OverlayAction) => void>(() => undefined);
-
-  const playbackKey = playback
-    ? `${playback.itemId}:${playback.playSessionId ?? ""}`
-    : null;
+  const [restart, setRestart] = useState<{ target: EmbyPlaybackTarget; seconds: number } | null>(null);
+  const run = useMemo(() => {
+    if (!isDesktop || !playback) return null;
+    return {
+      playback,
+      seconds: restart?.target === playback ? restart.seconds : playback.startSeconds,
+      reports: new PlaybackReports(playback),
+    };
+  }, [isDesktop, playback, restart]);
+  const [openedRun, setOpenedRun] = useState<typeof run>(null);
+  const currentRun = run && openedRun === run ? run : null;
+  const latestRunRef = useRef<typeof run>(run);
+  const latestSnapshotRef = useRef(snapshot);
+  latestRunRef.current = run;
+  latestSnapshotRef.current = snapshot;
+  const playbackKey = playback ? `${playback.itemId}:${playback.playSessionId ?? ""}` : null;
   /** Intro key already auto-skipped for the current episode. */
   const autoSkippedRef = useRef<string | null>(null);
-  /** Playback key whose `player_open` call has completed successfully. */
-  const openedPlaybackRef = useRef<string | null>(null);
-
-  /** Playback key whose saved track choice has already been applied. */
-  const restoredTracksForRef = useRef<string | null>(null);
-  const savedTracksRef = useRef<string>("");
-  /**
-   * Whether the current selection came from the user. A restore must not be
-   * written back, and the freshly loaded file's default tracks must not
-   * overwrite the saved preference either: only an explicit pick does.
-   */
-  const userPickedTracksRef = useRef(false);
+  const restoredTracks = useRef({ audio: false, subtitle: false });
+  const stepRequest = useRef<AbortController | null>(null);
+  const cancelStep = useCallback(() => {
+    stepRequest.current?.abort();
+    stepRequest.current = null;
+  }, []);
+  useLayoutEffect(() => cancelStep, [run, cancelStep]);
   const [nextUnavailable, setNextUnavailable] = useState(false);
   /**
    * Label of the last failed previous/next press, or null. The transport
    * buttons live in the controls window, so a rejected step would otherwise
    * have nowhere to report itself: `void onNext()` used to drop the result.
    */
-  const [stepFailure, setStepFailure] = useState<string | null>(null);
+  const [failedStep, setFailedStep] = useState<"previous" | "next" | null>(null);
   /**
    * The controls live in another webview; only it knows when the bar has faded.
    * The page owns the cursor because the native video host is mouse-transparent
@@ -208,28 +190,24 @@ export default function PlayerPage({
     [episodeIndex, episodeRun],
   );
 
+  const lookupLogo = useMemo(createLogoLookup, []);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   useEffect(() => {
     setLogoUrl(null);
-    if (!isDesktop || !playbackItemId) return;
+    const id = logoTag ? playbackItemId : logoSeriesId;
+    if (!isDesktop || !id) return;
     let cancelled = false;
-    const resolve = async (): Promise<string | null> => {
-      if (logoTag) return buildLogoUrl(playbackItemId, logoTag);
-      if (!logoSeriesId) return null;
-      try {
-        const tag = await seriesLogoTag(logoSeriesId);
-        return tag ? buildLogoUrl(logoSeriesId, tag) : null;
-      } catch (reason) {
-        console.warn("[player] could not read the series logo", reason);
-        return null;
-      }
-    };
-    void resolve().then((url) => {
-      if (!cancelled) setLogoUrl(url);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isDesktop, logoSeriesId, logoTag, playbackItemId]);
+    void lookupLogo(id, logoTag, () => !mounted.current)
+      .then((url) => {
+        if (!cancelled) setLogoUrl(url);
+      })
+      .catch((reason: unknown) => console.warn("[player] could not load the logo", reason));
+    return () => { cancelled = true; };
+  }, [isDesktop, logoSeriesId, logoTag, lookupLogo, playbackItemId]);
 
   /**
    * What the controls receive: the title row, the resolved logo URL and the
@@ -278,131 +256,64 @@ export default function PlayerPage({
   }, [isDesktop]);
 
   useEffect(() => {
-    startReportedRef.current = false;
-    stopReportedRef.current = false;
-    lastStatusRef.current = "idle";
-    // A new item on screen supersedes whatever the last step press reported.
-    setStepFailure(null);
-    // A new episode gets its own auto-skip budget.
+    // A page key/unkey in React StrictMode must not enqueue duplicate opens.
+    setFailedStep(null);
+    setNextUnavailable(false);
     autoSkippedRef.current = null;
-    openedPlaybackRef.current = null;
-    userPickedTracksRef.current = false;
-  }, [playbackKey]);
-
-  useEffect(() => {
-    positionRef.current = snapshot?.positionSeconds ?? 0;
-    mutedRef.current = snapshot?.muted ?? false;
-  }, [snapshot?.positionSeconds, snapshot?.muted]);
-
-  useEffect(() => {
-    if (!isDesktop || !playback || !playbackKey) return;
-    const key = `${playbackKey}:${playback.url}:${playback.startSeconds}`;
-    if (autoOpenedRef.current === key) return;
-    autoOpenedRef.current = key;
-    openedPlaybackRef.current = null;
-    const openedKey = playbackKey;
-    void open(playback.url, playback.startSeconds).then((opened) => {
-      if (opened && autoOpenedRef.current === key) {
-        openedPlaybackRef.current = openedKey;
-      }
+    restoredTracks.current = { audio: false, subtitle: false };
+    if (!run) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      void open(run.playback.url, run.seconds).then((opened) => {
+        if (!cancelled && opened) setOpenedRun(run);
+      });
     });
-  }, [isDesktop, open, playback, playbackKey]);
-
-  useEffect(() => {
-    if (
-      !isDesktop ||
-      !playback ||
-      startReportedRef.current ||
-      !snapshot ||
-      // `playbackKey` changes before `player_open` returns, and until it does
-      // the snapshot still belongs to the previous file: reporting `start` for
-      // the new item off that snapshot fires while the old frame is on screen
-      // (observed as a 12 ms gap after PlaybackInfo) and skews Emby's play
-      // history and the intro plugin's START event.
-      openedPlaybackRef.current !== playbackKey ||
-      (snapshot.status !== "playing" && snapshot.status !== "paused")
-    ) {
-      return;
-    }
-    startReportedRef.current = true;
-    reportEmbyPlayback(playback, "start", playback.startSeconds, false, mutedRef.current);
-  }, [isDesktop, playback, snapshot]);
-
-  useEffect(() => {
-    const previous = lastStatusRef.current;
-    lastStatusRef.current = status;
-    if (!isDesktop || !playback || !startReportedRef.current) {
-      return;
-    }
-    const position = positionRef.current;
-    if (status === "ended" && previous !== "ended") {
-      reportEmbyPlayback(playback, "ended", position, false, mutedRef.current);
-    } else if (previous === "paused" && status === "playing") {
-      reportEmbyPlayback(playback, "unpause", position, false, mutedRef.current);
-    } else if (
-      (previous === "playing" || previous === "loading") &&
-      status === "paused"
-    ) {
-      reportEmbyPlayback(playback, "pause", position, true, mutedRef.current);
-    }
-  }, [isDesktop, playback, status]);
-
-  useEffect(() => {
-    if (!isDesktop || !playback || status !== "playing") return;
-    const timer = window.setInterval(() => {
-      reportEmbyPlayback(playback, "progress", positionRef.current, false, mutedRef.current);
-    }, 10_000);
-    return () => window.clearInterval(timer);
-  }, [isDesktop, playback, status]);
-
-  // Remember the audio/subtitle track per series: restore it once the track
-  // list is known, then keep saving whatever the user picks.
-  useEffect(() => {
-    if (!snapshot || !trackScope || !playbackKey) return;
-    if (restoredTracksForRef.current === playbackKey) return;
-    if (snapshot.status !== "playing" && snapshot.status !== "paused") return;
-    if (snapshot.audioTracks.length === 0 && snapshot.subtitleTracks.length === 0) return;
-    restoredTracksForRef.current = playbackKey;
-    savedTracksRef.current = "";
-    const preference = readTrackPreference(trackScope);
-    if (!preference) return;
-    const wantedAudio = preference.audio;
-    if (wantedAudio) {
-      const index = findTrackIndexByChoice(snapshot.audioTracks, wantedAudio);
-      const audio = index >= 0 ? snapshot.audioTracks[index] : null;
-      if (audio && !audio.selected) void selectTrack("audio", audio.id);
-    }
-    if (preference.subtitle === null) {
-      if (snapshot.subtitleTracks.some((track) => track.selected)) {
-        void selectTrack("subtitle", -1);
-      }
-    } else if (preference.subtitle) {
-      const index = findTrackIndexByChoice(snapshot.subtitleTracks, preference.subtitle);
-      const subtitle = index >= 0 ? snapshot.subtitleTracks[index] : null;
-      if (subtitle && !subtitle.selected) void selectTrack("subtitle", subtitle.id);
-    }
-  }, [snapshot, trackScope, playbackKey, selectTrack]);
-
-  useEffect(() => {
-    if (!snapshot || !trackScope || !playbackKey) return;
-    if (restoredTracksForRef.current !== playbackKey) return;
-    if (!userPickedTracksRef.current) return;
-    const audio = snapshot.audioTracks.find((track) => track.selected);
-    const subtitle = snapshot.subtitleTracks.find((track) => track.selected);
-    if (!audio && snapshot.subtitleTracks.length === 0) return;
-    const preference: TrackPreference = {
-      ...(audio ? { audio: { lang: audio.lang, title: audio.title } } : {}),
-      // There are subtitles but none selected: remember "off" explicitly so
-      // the next launch does not turn the default subtitle back on.
-      ...(snapshot.subtitleTracks.length > 0
-        ? { subtitle: subtitle ? { lang: subtitle.lang, title: subtitle.title } : null }
-        : {}),
+    return () => {
+      cancelled = true;
     };
-    const serialized = JSON.stringify(preference);
-    if (serialized === savedTracksRef.current) return;
-    savedTracksRef.current = serialized;
-    writeTrackPreference(trackScope, preference);
-  }, [snapshot, trackScope, playbackKey]);
+  }, [run, open]);
+
+  useEffect(() => {
+    const stopOnClose = () => {
+      const activeRun = latestRunRef.current;
+      const latestSnapshot = latestSnapshotRef.current;
+      if (!activeRun || !latestSnapshot || openedRun !== activeRun) return;
+      activeRun.reports.observe(latestSnapshot);
+      activeRun.reports.stop();
+    };
+    window.addEventListener("beforeunload", stopOnClose);
+    return () => window.removeEventListener("beforeunload", stopOnClose);
+  }, [openedRun]);
+
+  useEffect(() => {
+    if (currentRun && snapshot) currentRun.reports.observe(snapshot);
+  }, [currentRun, snapshot]);
+
+  useEffect(() => {
+    if (!currentRun || status !== "playing") return;
+    const timer = window.setInterval(() => currentRun.reports.progress(), 10_000);
+    return () => window.clearInterval(timer);
+  }, [currentRun, status]);
+
+  // Audio and subtitles may arrive in different snapshots. Restore each once;
+  // neither a default track nor a restore should overwrite a user's choice.
+  useEffect(() => {
+    if (!currentRun || !snapshot || !trackScope) return;
+    if (snapshot.status !== "playing" && snapshot.status !== "paused") return;
+    for (const kind of ["audio", "subtitle"] as const) {
+      const tracks = kind === "audio" ? snapshot.audioTracks : snapshot.subtitleTracks;
+      if (restoredTracks.current[kind] || !tracks.length) continue;
+      restoredTracks.current[kind] = true;
+      const choice = readTrackPreference(trackScope)?.[kind];
+      if (kind === "subtitle" && choice === null) {
+        if (tracks.some((track) => track.selected)) void selectTrack(kind, -1);
+      } else if (choice) {
+        const track = tracks[findTrackIndexByChoice(tracks, choice)];
+        if (track && !track.selected) void selectTrack(kind, track.id);
+      }
+    }
+  }, [currentRun, snapshot, trackScope, selectTrack]);
 
   // mpv statistics exist only while the overlay's info panel is open: the
   // controls window asks for them (overlay-request {stats:true}) and drops the
@@ -439,25 +350,35 @@ export default function PlayerPage({
     };
   }, [isDesktop, playback, statsWanted]);
 
-  // Auto-play the next queued episode shortly after the current one ends.
+  // Auto-play and manual presses share the same single-flight guard. A retry,
+  // replay or Back supersedes the pending launch even when the item id is unchanged.
+  const runEpisodeStep = useCallback(
+    async (direction: "previous" | "next", automatic = false) => {
+      const action = direction === "next" ? onNext : onPrevious;
+      if (!action || stepRequest.current) return;
+      const request = new AbortController();
+      stepRequest.current = request;
+      setFailedStep(null);
+      let started = false;
+      try {
+        started = await action(request.signal);
+      } catch (reason) {
+        console.warn("[player] episode switch failed", reason);
+      } finally {
+        if (stepRequest.current === request) stepRequest.current = null;
+      }
+      if (started || request.signal.aborted) return;
+      if (automatic) setNextUnavailable(true);
+      setFailedStep(direction);
+    },
+    [onNext, onPrevious],
+  );
+
   useEffect(() => {
-    setNextUnavailable(false);
-    if (!isDesktop || !playback || !onNext || !autoPlayNext || status !== "ended") return;
-    // Only episodes with a known next neighbour auto-advance: the last episode
-    // of a run (and anything that is not an episode) has nowhere to go.
-    if (episodeNav?.hasNext !== true) return;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        const started = await onNext();
-        if (!cancelled && !started) setNextUnavailable(true);
-      })();
-    }, 2000);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [autoPlayNext, episodeNav, isDesktop, onNext, playback, status]);
+    if (!currentRun || !autoPlayNext || status !== "ended" || !episodeNav?.hasNext) return;
+    const timer = window.setTimeout(() => void runEpisodeStep("next", true), 2000);
+    return () => window.clearTimeout(timer);
+  }, [autoPlayNext, currentRun, episodeNav, runEpisodeStep, status]);
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -467,22 +388,6 @@ export default function PlayerPage({
       });
     };
   }, [isDesktop]);
-
-  useEffect(() => {
-    if (!isDesktop || !playback) return;
-    return () => {
-      if (startReportedRef.current && !stopReportedRef.current) {
-        stopReportedRef.current = true;
-        reportEmbyPlayback(
-          playback,
-          "stop",
-          positionRef.current,
-          lastStatusRef.current === "paused",
-          mutedRef.current,
-        );
-      }
-    };
-  }, [isDesktop, playback]);
 
   useEffect(() => {
     pageRef.current?.focus({ preventScroll: true });
@@ -498,13 +403,13 @@ export default function PlayerPage({
   }, [isDesktop]);
 
   const leavePlayer = useCallback(() => {
-    // The unmount effect below reports `stop`; doing it here as well duplicated
-    // the same report (and its position) before the route changed.
+    cancelStep();
+    currentRun?.reports.stop();
     if (isDesktop && isFullscreenRef.current) {
       void toggleFullscreen();
     }
     onBack();
-  }, [isDesktop, onBack, toggleFullscreen]);
+  }, [cancelStep, currentRun, isDesktop, onBack, toggleFullscreen]);
 
   /**
    * The video host is mouse-transparent (`HTTRANSPARENT`), so the click lands on
@@ -529,19 +434,13 @@ export default function PlayerPage({
 
   const handleSeek = useCallback(
     (seconds: number) => {
-      void seek(seconds).then((ok) => {
-        if (ok) {
-          reportEmbyPlayback(
-            playback ?? null,
-            "seek",
-            seconds,
-            lastStatusRef.current === "paused",
-            mutedRef.current,
-          );
-        }
+      if (!currentRun || !snapshot || snapshot.durationSeconds <= 0) return;
+      const target = Math.min(snapshot.durationSeconds, Math.max(0, seconds));
+      void seek(target).then((ok) => {
+        if (ok) currentRun.reports.seek(target);
       });
     },
-    [playback, seek],
+    [currentRun, seek, snapshot],
   );
 
   /**
@@ -558,7 +457,7 @@ export default function PlayerPage({
     if (skipIntro !== "auto" || !intro || !autoSkipKey || !playbackKey) return;
     // A route change leaves the previous episode's snapshot in place until
     // `player_open` resolves; seeking it would hit the old file.
-    if (openedPlaybackRef.current !== playbackKey) return;
+    if (!currentRun) return;
     if (!snapshot || snapshot.status !== "playing" || snapshot.durationSeconds <= 0) return;
     const position = snapshot.positionSeconds;
     if (position < intro.startSeconds) {
@@ -571,6 +470,7 @@ export default function PlayerPage({
     handleSeek(Math.min(intro.endSeconds, snapshot.durationSeconds));
   }, [
     autoSkipKey,
+    currentRun,
     handleSeek,
     intro,
     playbackKey,
@@ -582,45 +482,31 @@ export default function PlayerPage({
   ]);
 
   const retryPlayback = useCallback(() => {
-    if (!playback || !playbackKey) return;
-    openedPlaybackRef.current = null;
-    void open(playback.url, playback.startSeconds).then((opened) => {
-      if (opened) openedPlaybackRef.current = playbackKey;
-    });
-  }, [open, playback, playbackKey]);
+    if (failedStep) {
+      void runEpisodeStep(failedStep);
+      return;
+    }
+    if (!playback || stepRequest.current) return;
+    cancelStep();
+    currentRun?.reports.stop();
+    setRestart({ target: playback, seconds: playback.startSeconds });
+  }, [cancelStep, currentRun, failedStep, playback, runEpisodeStep]);
 
-  /**
-   * Run one previous/next press and keep its outcome.
-   *
-   * `onNext`/`onPrevious` resolve `false` when the shell could not start the
-   * neighbouring episode (no run, end of the run, or a failed PlaybackInfo).
-   * That failure is invisible from the controls window, which only ever sees
-   * the broadcast state, so it is turned into the page's own `stepFailure`
-   * line here. The shell's detailed `launchError` arrives one render later and
-   * `errorText` prefers it, so the user ends up with the real reason.
-   */
-  const runEpisodeStep = useCallback(
-    async (direction: "previous" | "next") => {
-      const action = direction === "next" ? onNext : onPrevious;
-      if (!action) return;
-      const label = direction === "next" ? "切换到下一集失败" : "切换到上一集失败";
-      setStepFailure(null);
-      try {
-        const started = await action();
-        if (!started) setStepFailure(label);
-      } catch (reason) {
-        console.warn(`[player] ${direction} episode failed`, reason);
-        setStepFailure(label);
-      }
-    },
-    [onNext, onPrevious],
-  );
+  const togglePlayback = useCallback(() => {
+    if (!currentRun || openedRun !== currentRun) return;
+    if (status === "ended") {
+      cancelStep();
+      setRestart({ target: currentRun.playback, seconds: 0 });
+    } else if (status === "playing" || status === "paused") {
+      void togglePause();
+    }
+  }, [cancelStep, currentRun, openedRun, status, togglePause]);
 
   const handleOverlayAction = useCallback(
     (action: OverlayAction) => {
       switch (action.type) {
         case "toggle-play":
-          void togglePlayback(playback?.url);
+          togglePlayback();
           break;
         case "seek":
           handleSeek(action.seconds);
@@ -631,10 +517,22 @@ export default function PlayerPage({
         case "toggle-mute":
           void toggleMuted();
           break;
-        case "set-track":
-          userPickedTracksRef.current = true;
-          void selectTrack(action.kind, action.id === "no" ? -1 : action.id);
+        case "set-track": {
+          if (!currentRun || !snapshot) break;
+          const { kind, id } = action;
+          const tracks = kind === "audio" ? snapshot.audioTracks : snapshot.subtitleTracks;
+          const track = tracks.find((entry) => entry.id === id);
+          if (!track && !(kind === "subtitle" && id === "no")) break;
+          restoredTracks.current[kind] = true;
+          void selectTrack(kind, track?.id ?? -1).then((ok) => {
+            if (!ok || !trackScope || latestRunRef.current !== currentRun) return;
+            writeTrackPreference(trackScope, {
+              ...readTrackPreference(trackScope),
+              [kind]: track ? { lang: track.lang, title: track.title } : null,
+            });
+          });
           break;
+        }
         case "toggle-fullscreen":
           void toggleFullscreen();
           break;
@@ -664,7 +562,9 @@ export default function PlayerPage({
       toggleFullscreen,
       toggleMuted,
       togglePlayback,
-      playback?.url,
+      currentRun,
+      snapshot,
+      trackScope,
     ],
   );
 
@@ -693,6 +593,7 @@ export default function PlayerPage({
         : snapshot?.status === "error" && snapshot.error
           ? `播放中断：${snapshot.error}`
           : null;
+  const stepFailure = failedStep === "next" ? "切换到下一集失败" : failedStep ? "切换到上一集失败" : null;
   const errorText = stepFailure
     ? stageError
       ? `${stepFailure}（${stageError}）`
@@ -906,8 +807,6 @@ export default function PlayerPage({
   // depending on `snapshot` rebuilt it several times per second.
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
-  const playbackRef = useRef(playback);
-  playbackRef.current = playback;
   const keyActionsRef = useRef({
     leavePlayer,
     handleSeek,
@@ -946,7 +845,7 @@ export default function PlayerPage({
 
       if (event.code === "Space") {
         event.preventDefault();
-        void keyActionsRef.current.togglePlayback(playbackRef.current?.url);
+        keyActionsRef.current.togglePlayback();
         return;
       }
 

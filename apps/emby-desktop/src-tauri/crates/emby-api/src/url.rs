@@ -1,9 +1,8 @@
 //! URL helpers: server normalisation, URL construction, `api_key` injection and
 //! redaction for messages.
 //!
-//! All playback/image URLs have to be absolute and carry `api_key` because the
-//! frontend hands them to `player_open`, which plays an arbitrary URL and does
-//! not inject headers.
+//! The player does not inject headers. Only playback URLs on the Emby server's
+//! own origin may receive the session's `api_key`.
 
 use url::Url;
 
@@ -105,6 +104,15 @@ pub fn absolutize(base: &str, candidate: &str) -> String {
         base.trim_end_matches('/'),
         candidate.trim_start_matches('/')
     )
+}
+
+/// Compare parsed HTTP origins, including the effective port. Never rebuild a
+/// signed stream URL from the parsed value: its query must stay byte-for-byte intact.
+pub(crate) fn same_origin(server: &str, target: &str) -> bool {
+    let (Ok(server), Ok(target)) = (Url::parse(server), Url::parse(target)) else {
+        return false;
+    };
+    matches!(target.scheme(), "http" | "https") && server.origin() == target.origin()
 }
 
 /// Appends `api_key=<token>` unless the URL already carries one.
@@ -261,6 +269,23 @@ mod tests {
             .unwrap(),
             "http://host/Items/abc%20def/Images/Primary?maxWidth=400"
         );
+    }
+
+    #[test]
+    fn playback_origin_uses_scheme_host_and_effective_port() {
+        let server = "https://emby.test/emby";
+        assert!(same_origin(server, "https://EMBY.test:443/videos/1"));
+        assert!(same_origin(server, &absolutize(server, "//emby.test/v")));
+        for target in [
+            "http://emby.test/v",
+            "https://emby.test:8920/v",
+            "https://emby.test.cdn.test/v",
+            "https://emby.test@cdn.test/v",
+            "https://[invalid/v",
+        ] {
+            assert!(!same_origin(server, target), "{target}");
+        }
+        assert!(!same_origin("invalid", "invalid"));
     }
 
     #[test]

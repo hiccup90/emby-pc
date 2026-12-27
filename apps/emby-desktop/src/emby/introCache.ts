@@ -1,7 +1,7 @@
 import type { PlaybackIntro } from "../player/contract";
 
 /**
- * Last intro range the server reported for an item, keyed by item id.
+ * Last intro range for an item, keyed by server, user and item id.
  *
  * Emby probes a strm media source the first time it is played and stores the
  * probe result over the item's chapters, which drops the `IntroStart` /

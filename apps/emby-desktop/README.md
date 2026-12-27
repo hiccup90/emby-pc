@@ -16,7 +16,7 @@
 
 - Tauri 2 负责窗口、IPC 和生命周期；React 负责界面与播放控件；`src-tauri/crates/emby-mpv` 负责动态加载 `libmpv-2.dll` 并管理 mpv 实例。
 - libmpv 通过 `--wid` 嵌入主窗口内的 Win32 子窗口 `EmbyVideoHost`；前端通过 `video_sync` 同步视频区域的坐标、尺寸和 DPI。
-- Tauri 命令包括 `video_sync`、`player_open`、`player_set_paused`、`player_seek`、`player_set_volume`、`player_set_muted`、`player_set_track`、`player_stop`、`player_snapshot`、`player_toggle_fullscreen`、`player_subscribe`；播放状态快照通过 Tauri Channel 推送。
+- Tauri 命令包括 `video_sync`、`player_open`、`player_set_paused`、`player_seek`、`player_set_volume`、`player_set_muted`、`player_set_track`、`player_stop`、`player_toggle_fullscreen`、`player_subscribe`；播放状态快照通过 Tauri Channel 推送。
 - Emby 能力由 `src-tauri/crates/emby-api` 提供：登录、会话持久化、视图与条目查询、`PlaybackInfo`、进度上报和图片 URL。`src-tauri/src/emby.rs` 暴露 Tauri 命令：
   - 会话：`emby_login`、`emby_logout`、`emby_session_boot`
   - 浏览：`emby_views`、`emby_items`、`emby_item`、`emby_resume`、`emby_similar`、`emby_person_items`
@@ -24,7 +24,7 @@
   - 修改：`emby_set_played`、`emby_set_favorite`、`emby_delete_info`、`emby_delete_items`、`emby_remote_search`、`emby_remote_search_apply`
   - 其它：`emby_image_url`（只给没有条目数据的单张图：演员头像、播放器 logo）、`settings_get`/`settings_set`
 
-  条目查询的响应已带 `posterUrl` / `thumbUrl` / `backdropUrl` / `parentBackdropUrl`（演员带 `imageUrl`），URL 由 Rust 一次生成，前端不再逐张请求。access token 不作为命令返回值下发前端，应用自己的日志也不写它；播放和图片 URL 仍通过 `api_key` 查询参数携带它，因此 libmpv 文件日志默认关闭（见“如何测试播放”末尾）。
+  条目查询的响应已带 `posterUrl` / `thumbUrl` / `backdropUrl` / `parentBackdropUrl`（演员带 `imageUrl`），URL 由 Rust 一次生成，前端不再逐张请求。access token 不作为命令返回值下发前端，应用自己的日志也不写它；同源播放和图片 URL 仍通过 `api_key` 查询参数携带它，因此 libmpv 文件日志默认关闭（见“如何测试播放”末尾）。
 - HWND 层叠和控制条窗口已在 Windows 实机上正常工作（见“当前实现状态”里的验证范围）；多显示器、不同 DPI 缩放下的行为仍需实机确认，不应把当前原型结构当作最终定案。
 
 ## 当前实现状态
@@ -33,11 +33,12 @@
 - 控制条是独立的透明窗口 `controls`（`controls.html`；代码在 `src/controls/` 和 `src-tauri/src/overlay.rs`），叠在视频底部。播放中 2.5 秒无操作自动隐藏，鼠标在视频上移动或点击时重新出现；音轨/字幕菜单在控制条上方展开。
 - mpv 子窗口会吞掉鼠标事件，所以“点击视频激活窗口”和“双击视频切换全屏”由 `overlay.rs` 的光标轮询线程实现，不依赖网页里的点击事件。
 - 界面位于 `src/screens/`（登录、影库、详情）并由 `src/emby/` 调用 Tauri 命令：登录页提交服务器地址、用户名和密码；影库展示服务器返回的视图、条目和“继续观看”；详情页的播放按钮调用 `emby_playback_target`，拿到直链后交给播放页。
-- 播放中每 10 秒上报一次进度；暂停/继续、seek、播放结束和离开播放页也会上报。登出会删除本地会话并要求重新登录。
+- 剧集列表按季、集顺序分页读取，详情页和播放器共享当前登录期间的结果。普通播放以服务器最新续播点为准；明确选择“重新播放”时从头开始。音轨、字幕和片头缓存按服务器、用户和剧集或影片隔离。
+- 播放中每 10 秒上报一次进度；暂停/继续、seek、播放结束和离开播放页也会按顺序上报。切集不等待旧报告的网络响应；关闭主窗口时最多等 1.5 秒让报告队列完成，超时仍会关闭，因此断网时最后一次进度可能无法保存。
 - 会话持久化在 Tauri `app_config_dir()` 下的 `session.json`。服务器地址会归一化：没有 scheme 时补 `http://`，并去掉尾部 `/`。Windows 上用当前用户 DPAPI 加密整个 JSON；非 Windows 构建为明文。收到 401 才清除会话；403 视为 token 有效但权限不足；启动 probe 遇 404 保留 session，只退出登录，避免代理路径或服务器变更误删凭据。
-- 播放 URL 使用 Emby 的 `api_key` 查询参数鉴权，因此不向 mpv 注入 header；图片 URL 同样带 `api_key`，但由条目响应一次带出（见上），不再按图调用。
+- 仅同源播放 URL 会追加 Emby 的 `api_key`；外部直链保留原签名。不向 mpv 注入 header。API 请求不跨源跟随重定向，以免转发登录信息；使用反向代理时请直接填写最终服务器地址（包括正确的协议、端口和路径）。
 - 验证范围：
-  - Windows CI（见下文）每次运行 `cargo test --workspace`、`tauri build --no-bundle`（`beforeBuildCommand` 会跑 `tsc -b` 和 `vite build`）。前端没有自动化测试；界面靠 `pnpm dev:mock` 在浏览器里手动走查。
+  - Windows CI（见下文）每次运行 `cargo test --workspace`、`tauri build --no-bundle`（`beforeBuildCommand` 会跑 `tsc -b` 和 `vite build`）。前端逻辑可在本地运行 `pnpm test`，界面可用 `pnpm dev:mock` 在浏览器里走查。
   - 2026-11-09 在 Windows 实机连真实 Emby 服务器走过一轮验收清单，发现 4 个问题：点视频不激活窗口、双击视频不切全屏、展开音轨/字幕菜单闪屏、控制条显示时窗口边角无法缩放。均已在 `5f2bebe` 修复并复测通过。
 
 ## 如何测试播放
@@ -91,6 +92,7 @@ pnpm build
 pnpm tauri dev
 ```
 
+- `pnpm test` 使用 Node 自带测试工具和 Vite 加载实际 TypeScript 模块，通过模拟 Tauri IPC 检查长剧集分页、缓存隔离、轨道匹配、进度上报与关窗超时；不需要运行 Emby 或 libmpv。
 - `pnpm dev` 只启动 Vite，浏览器中为 UI 预览，播放命令不会发送，控件仅更新本地假状态。
 - `pnpm dev:mock` 在浏览器里模拟 Tauri IPC（`src/dev/mockTauri.ts`），用一个虚构的 Emby 影库跑完整主窗口：登录、影库、详情、播放页都能点。URL 参数（文件头部也有同一份列表）：
   - `?session=none` 登录页（密码 `wrong` 会失败）、`?session=expire` 播放中掉 token
@@ -136,7 +138,7 @@ gh workflow run emby-desktop-windows.yml --ref "$(git branch --show-current)"
 - 验证 `emby_playback_target` 返回的 `startSeconds` 是否按上次进度续播。
 - 验证播放中每 10 秒、暂停/继续、seek、结束和离开页面时的进度上报，是否被 Emby 面板正确记录。
 - 验证多用户登录、登出后切换账号或服务器时会话是否隔离，旧会话是否被正确清除。
-- 评估 token 安全存储：当前 `session.json` 为明文 JSON，未使用 Windows 凭据管理器或系统密钥库。
+- 在 Windows 实机验证 DPAPI 加密会话的读写、删除及清理失败时的登录提示。
 - 验证退出时序：关闭窗口和其他应用退出路径触发时，mpv 应在父窗口销毁前完成清理。
 - 实机评估内存与 GPU 使用情况。
 - HDR10 是否纳入首版仍待确认；Dolby Vision 暂不做，不据此推定其他 HDR 能力。

@@ -1099,7 +1099,9 @@ async function handle(cmd: string, args: Record<string, unknown>): Promise<unkno
         url: "https://media.invalid/Videos/" + String(req.itemId) + "/stream?static=true",
         playSessionId: "mock-play-session",
         mediaSourceId: "mock-source",
-        startSeconds: (item?.userData.playbackPositionTicks ?? 0) / TICKS,
+        startSeconds: typeof req.startSeconds === "number"
+          ? req.startSeconds
+          : (item?.userData.playbackPositionTicks ?? 0) / TICKS,
         chapters: item ? buildChapters(item) : [],
       };
       return target;

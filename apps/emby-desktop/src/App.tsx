@@ -10,11 +10,12 @@ import {
   useEmbyLibrary,
   useEmbySession,
   usePlaybackLauncher,
-  fetchEpisodeRun,
-  clearEpisodeRunCache,
 } from "./emby/useEmby";
+import { clearEpisodeRunCache, fetchEpisodeRun } from "./emby/episodes";
 import { resolveHomeViews } from "./emby/library";
-import { itemStartSeconds, playbackMeta } from "./emby/format";
+import { playbackMeta, sessionItemScope } from "./emby/format";
+import { clearPlaybackReports, finishPlayback, flushPlaybackOnClose } from "./emby/playback";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import ActorScreen from "./screens/ActorScreen";
 import DetailScreen from "./screens/DetailScreen";
 import HomeScreen from "./screens/HomeScreen";
@@ -92,6 +93,7 @@ type Route =
   | {
       screen: "player";
       playback: EmbyPlaybackTarget;
+      item: EmbyItem;
       meta: PlaybackMeta;
       returnTo: DetailRoute;
       /** Series or movie id used to remember the chosen audio/subtitle track. */
@@ -137,6 +139,8 @@ export default function App() {
   const sessionController = useEmbySession();
   const sessionState = sessionController.state;
   const session = sessionController.session;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
   /** Persisted settings; pageSize drives the library page size, autoPlay the queue. */
   const [settings, setSettings] = useState<AppSettings>(() => ({ ...DEFAULT_APP_SETTINGS }));
   const [query, setQuery] = useState<EmbyLibraryQuery>(DEFAULT_LIBRARY_QUERY);
@@ -156,6 +160,7 @@ export default function App() {
   /** Latest route, readable from callbacks that must not re-create on navigation. */
   const routeRef = useRef(route);
   routeRef.current = route;
+  const closeInProgressRef = useRef(false);
   const autoPlay = settings.autoPlay;
   const previousScreenRef = useRef<Route["screen"] | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -479,6 +484,8 @@ export default function App() {
     setDeleteError(null);
     try {
       await embyDeleteItems(ids);
+      if (sessionRef.current !== session) return;
+      clearEpisodeRunCache();
       setDeleteRequest(null);
       clearSelection();
       setDataRevision((value) => value + 1);
@@ -488,12 +495,14 @@ export default function App() {
         leaveDetail();
       }
     } catch (reason: unknown) {
-      setDeleteError(describeEmbyError(reason, "删除失败，请稍后重试。"));
+      if (sessionRef.current === session) {
+        setDeleteError(describeEmbyError(reason, "删除失败，请稍后重试。"));
+      }
     } finally {
       deletingRef.current = false;
       setDeleting(false);
     }
-  }, [clearSelection, deleteRequest, leaveDetail, library, refreshResume]);
+  }, [clearSelection, deleteRequest, leaveDetail, library, refreshResume, session]);
 
   const openIdentify = useCallback((item: EmbyLibraryItem) => {
     setItemMenu(null);
@@ -501,6 +510,7 @@ export default function App() {
   }, []);
 
   const finishIdentify = useCallback(() => {
+    clearEpisodeRunCache();
     setIdentifyItem(null);
     clearSelection();
     setDataRevision((value) => value + 1);
@@ -512,26 +522,40 @@ export default function App() {
     launch,
     error: playbackError,
     clearError: clearPlaybackError,
-  } = usePlaybackLauncher();
-  /** Item whose launch failed; the banner's retry re-runs exactly that attempt. */
+  } = usePlaybackLauncher(route);
   const failedPlayItemRef = useRef<EmbyLibraryItem | null>(null);
+  useLayoutEffect(() => {
+    failedPlayItemRef.current = null;
+  }, [route]);
 
-  // A new page is a new intent: the previous playback failure is stale. Without
-  // this the banner would outlive the click that caused it.
   useEffect(() => {
-    clearPlaybackError();
-  }, [clearPlaybackError, route.screen]);
-
-  /** The item actually on screen in the player (auto-play and step both update it). */
-  const playingItemRef = useRef<EmbyItem | null>(null);
-  /** One episode switch at a time: a double click must not skip two episodes. */
-  const episodeStepPendingRef = useRef(false);
-  /**
-   * Ordered episode ids of the series on screen; null for anything that is not
-   * an episode. The player page turns this into the previous/next availability
-   * it broadcasts, so the controls never query the server.
-   */
-  const [episodeRunIds, setEpisodeRunIds] = useState<string[] | null>(null);
+    if (!desktop) return;
+    const mainWindow = getCurrentWindow();
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void mainWindow.onCloseRequested(async (event) => {
+      if (disposed || closeInProgressRef.current) {
+        event.preventDefault();
+        return;
+      }
+      closeInProgressRef.current = true;
+      // Tauri awaits this handler, then destroys the window. Calling close()
+      // here would issue a second CloseRequested (including native teardown).
+      // Flush even just after Back, when the player is gone but Stop is queued.
+      await flushPlaybackOnClose();
+    })
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch((reason: unknown) => {
+        console.warn("[window] could not register close handler", reason);
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [desktop]);
 
   // The single session-state transition: signed-in lands on home once the
   // login page is no longer current; signed-out always returns to login and
@@ -540,137 +564,90 @@ export default function App() {
     if (sessionState.status === "signedIn") {
       setRoute((current) => (current.screen === "login" ? { screen: "home" } : current));
     } else if (sessionState.status === "signedOut") {
+      clearPlaybackReports();
+      setSearchQuery("");
+      setQuery(DEFAULT_LIBRARY_QUERY);
+      homeScrollRef.current = libraryScrollRef.current = searchScrollRef.current = 0;
       clearEpisodeRunCache();
-      playingItemRef.current = null;
-      setEpisodeRunIds(null);
       setRoute({ screen: "login" });
     }
   }, [sessionState.status]);
 
   const openPlayer = useCallback(
-    (
-      playback: EmbyPlaybackTarget,
-      meta: PlaybackMeta,
-      returnTo: DetailRoute,
-      queue: EmbyItem[] | null = null,
-      trackScope: string | null = null,
-    ) => {
-      // The queue is a forward slice (the detail page hands over the episodes
-      // after the clicked one), so it only identifies the item on screen; the
-      // full run is resolved from the series once, see loadEpisodeRun.
-      playingItemRef.current = queue?.[0] ?? null;
-      setRoute({ screen: "player", playback, meta, returnTo, trackScope });
+    (playback: EmbyPlaybackTarget, item: EmbyItem, returnTo: DetailRoute) => {
+      if (!session || session !== sessionRef.current || routeRef.current !== route || closeInProgressRef.current) return;
+      setRoute({
+        screen: "player",
+        item,
+        playback,
+        meta: playbackMeta(item, playback.chapters, session),
+        trackScope: sessionItemScope(session, item.seriesId ?? item.id),
+        returnTo,
+      });
     },
-    [],
+    [route, session],
   );
 
-  /**
-   * The whole ordered episode run of one series, fetched at most once per
-   * series and shared by auto-play, the previous-episode action and the
-   * previous/next availability the controls show. Same request the auto-play
-   * path always made; nothing new is queried.
-   */
-  const loadEpisodeRun = useCallback(
-    async (item: EmbyItem): Promise<EmbyItem[] | null> => {
-      if (item.type !== "Episode" || !item.seriesId) return null;
-      try {
-        return await fetchEpisodeRun(item.seriesId);
-      } catch (reason) {
-        console.warn("[player] could not load the episode list", reason);
-        return null;
-      }
-    },
-    [],
-  );
-
-  /**
-   * Move `delta` episodes inside the current run and really start that file.
-   * False (and nothing changes) at either end of the run, on a launch failure,
-   * or when the item on screen is not an episode.
-   */
-  const stepEpisode = useCallback(
-    async (delta: number): Promise<boolean> => {
-      const currentItem = playingItemRef.current;
-      if (!currentItem || episodeStepPendingRef.current) return false;
-      episodeStepPendingRef.current = true;
-      try {
-        const run = await loadEpisodeRun(currentItem);
-        if (!run) return false;
-        const index = run.findIndex((entry) => entry.id === currentItem.id);
-        const targetIndex = index + delta;
-        if (index < 0 || targetIndex < 0 || targetIndex >= run.length) return false;
-        const next = run[targetIndex];
-        const target = await launch(next.id, itemStartSeconds(next));
-        if (!target) return false;
-        playingItemRef.current = next;
-        const meta = playbackMeta(next, target.chapters);
-        setRoute((current) =>
-          current.screen === "player"
-            ? { ...current, playback: target, meta, trackScope: next.seriesId ?? next.id }
-            : current,
-        );
-        return true;
-      } finally {
-        episodeStepPendingRef.current = false;
-      }
-    },
-    [launch, loadEpisodeRun],
-  );
-
-  /** Auto-play the next queued episode; false when the run is exhausted. */
-  const playNext = useCallback(() => stepEpisode(1), [stepEpisode]);
-  /** Explicit "previous episode" from the controls. */
-  const playPrevious = useCallback(() => stepEpisode(-1), [stepEpisode]);
-
-  /**
-   * Previous/next availability for the controls. Recomputed when the item on
-   * screen changes; the episode run is fetched once per series and cached, so
-   * walking through episodes costs no extra requests.
-   */
-  const playingItemId = route.screen === "player" ? route.playback.itemId : null;
-
+  // Keep the full ordered run while stepping inside one series. Its identity
+  // also keeps the controls' availability stable across snapshot updates.
+  const seriesId = route.screen === "player" && route.item.type === "Episode"
+    ? route.item.seriesId : null;
+  const [episodeRun, setEpisodeRun] = useState<EmbyItem[]>([]);
   useEffect(() => {
-    if (!playingItemId) {
-      setEpisodeRunIds(null);
-      return undefined;
-    }
-    const item = playingItemRef.current;
-    // A movie (or a route the ref does not describe yet) gets no episode run,
-    // so the player page broadcasts no neighbours and the controls render
-    // neither transport button.
-    if (!item || item.id !== playingItemId || item.type !== "Episode" || !item.seriesId) {
-      setEpisodeRunIds(null);
-      return undefined;
-    }
+    setEpisodeRun([]);
+    if (!seriesId || !session) return;
     let cancelled = false;
-    void loadEpisodeRun(item).then((run) => {
-      if (cancelled) return;
-      setEpisodeRunIds(run ? run.map((entry) => entry.id) : null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [loadEpisodeRun, playingItemId]);
+    void fetchEpisodeRun(session, seriesId)
+      .then((items) => {
+        if (!cancelled) setEpisodeRun(items);
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) console.warn("[player] could not load the episode list", reason);
+      });
+    return () => { cancelled = true; };
+  }, [seriesId, session]);
+  const episodeRunIds = useMemo(() => episodeRun.map((item) => item.id), [episodeRun]);
+
+  const stepEpisode = useCallback(
+    async (delta: number, signal: AbortSignal): Promise<boolean> => {
+      if (route.screen !== "player" || !session || signal.aborted) return false;
+      const index = episodeRunIds.indexOf(route.playback.itemId);
+      const next = index >= 0 ? episodeRun[index + delta] : undefined;
+      if (!next) return false;
+      // Fetch fresh UserData, not the resume position cached in the episode list.
+      const target = await launch(next.id, undefined, signal);
+      if (!target || signal.aborted || routeRef.current !== route || closeInProgressRef.current) {
+        return false;
+      }
+      // Queue Stop before the next Start without delaying the switch on HTTP.
+      void finishPlayback();
+      openPlayer(target, next, route.returnTo);
+      return true;
+    },
+    [episodeRun, episodeRunIds, launch, openPlayer, route, session],
+  );
+  const playNext = useCallback((signal: AbortSignal) => stepEpisode(1, signal), [stepEpisode]);
+  const playPrevious = useCallback((signal: AbortSignal) => stepEpisode(-1, signal), [stepEpisode]);
 
   /** Continue-watching cards start playback directly; the server supplies the resume point. */
   const resumeItem = useCallback(
     async (item: EmbyLibraryItem) => {
       failedPlayItemRef.current = item;
-      const target = await launch(item.id, itemStartSeconds(item));
+      const target = await launch(item.id);
       // `launch` reports its own failure through the launcher's error state,
       // which is rendered above the content instead of being swallowed: a
       // failed "continue watching" click must never look like a dead button.
       if (!target) return;
       failedPlayItemRef.current = null;
-      const meta = playbackMeta(item, target.chapters);
+      if (routeRef.current !== route) return;
       const current = routeRef.current;
       const returnTo: DetailRoute =
         item.type === "Episode" && item.seriesId
           ? { itemId: item.seriesId, seed: null, trail: [], origin: originOf(current) }
           : { itemId: item.id, seed: item, trail: [], origin: originOf(current) };
-      openPlayer(target, meta, returnTo, [item], item.seriesId ?? item.id);
+      openPlayer(target, item, returnTo);
     },
-    [launch, openPlayer],
+    [launch, openPlayer, route],
   );
 
   /** Retry the exact launch that failed (the banner's only action). */
@@ -682,10 +659,7 @@ export default function App() {
   }, [clearPlaybackError, resumeItem]);
 
   const logout = useCallback(() => {
-    void (async () => {
-      await sessionController.signOut();
-      libraryScrollRef.current = 0;
-    })();
+    void sessionController.signOut();
   }, [sessionController]);
 
   if (sessionState.status === "booting") {
@@ -719,8 +693,6 @@ export default function App() {
           episodeRun={episodeRunIds}
           onBack={() => {
             clearEpisodeRunCache();
-            playingItemRef.current = null;
-            setEpisodeRunIds(null);
             setRoute({
               screen: "detail",
               itemId: route.returnTo.itemId,
@@ -821,7 +793,7 @@ export default function App() {
           {route.screen === "login" && (
             <LoginScreen
               desktop={desktop}
-              pending={sessionController.loginPending}
+              pending={sessionController.loginPending || sessionController.logoutPending}
               loginError={sessionController.loginError}
               reason={sessionState.status === "signedOut" ? sessionState.reason : "none"}
               lastServer={sessionState.status === "signedOut" ? sessionState.lastServer : null}
@@ -905,23 +877,19 @@ export default function App() {
               desktop={desktop}
               onBack={leaveDetail}
               onOpenItem={openRelated}
-              onPlay={(playback, meta, queue, trackScope) =>
-                openPlayer(
-                  playback,
-                  meta,
-                  {
-                    itemId: route.itemId,
-                    seed: route.seed,
-                    trail: route.trail,
-                    origin: route.origin,
-                  },
-                  queue,
-                  trackScope,
-                )
+              onPlay={(playback, item) =>
+                openPlayer(playback, item, {
+                  itemId: route.itemId,
+                  seed: route.seed,
+                  trail: route.trail,
+                  origin: route.origin,
+                })
               }
               onOpenPerson={openActor}
               userData={library.userData}
-              onUserData={library.applyUserData}
+              onUserData={(id, patch) => {
+                if (sessionRef.current === session) library.applyUserData(id, patch);
+              }}
             />
           )}
         </div>
