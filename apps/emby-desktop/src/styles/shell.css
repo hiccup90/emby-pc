@@ -1,0 +1,74 @@
+/* ---- shell ---------------------------------------------------------------- */
+
+.app-shell {
+  display: flex;
+  height: 100vh;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+/* The page colour field (and a detail page's backdrop) spans the sidebar and the
+   content, like Plex Web; both sit above it, and the scroller is transparent so
+   the scrollbar gutter shows the same field. */
+.app-body {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  background: var(--field);
+}
+
+.app-content {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* The page scrolls with the wheel/trackpad; the rail itself is not part of
+     the design, and without a rail there is no gutter to reserve. */
+  scrollbar-width: none;
+}
+
+.app-content::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+/* Thin scrollbar over the page: the native rail is hidden (it reserves a
+   10px gutter), this thumb floats, fades in while scrolling or hovering the
+   right edge, and can be dragged. The band itself is inert: hero buttons and
+   the wheel live at that edge, so only the visible thumb takes the pointer. */
+.scroll-overlay {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 10px;
+  padding: 2px 2px;
+  pointer-events: none;
+}
+
+.scroll-overlay__thumb {
+  position: absolute;
+  left: 2px;
+  width: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.3);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+  cursor: pointer;
+}
+
+.scroll-overlay__thumb[data-visible="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.scroll-overlay__thumb:hover {
+  background: rgba(255, 255, 255, 0.5);
+}
+

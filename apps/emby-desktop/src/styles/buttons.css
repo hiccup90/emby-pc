@@ -1,0 +1,138 @@
+/* ---- buttons and small parts ---------------------------------------------------- */
+
+.button {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 4px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.button:disabled {
+  opacity: 0.6;
+}
+
+.button--primary {
+  color: var(--accent-ink);
+  background: linear-gradient(180deg, #f0b026, var(--accent));
+  box-shadow: 0 4px 14px rgba(229, 160, 13, 0.18);
+}
+
+.button--primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.button--primary:active:not(:disabled) {
+  background: var(--accent-pressed);
+}
+
+.button--secondary {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.button--secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.17);
+}
+
+.button--ghost {
+  color: var(--text-2);
+  background: transparent;
+}
+
+.button--ghost:hover:not(:disabled) {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.button--large {
+  min-height: 38px;
+  padding: 0 22px;
+  font-size: 16px;
+}
+
+.button--block {
+  width: 100%;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 4px;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.error-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 10px 14px;
+  border-left: 3px solid var(--danger);
+  border-radius: 4px;
+  color: var(--text);
+  background: rgba(229, 101, 107, 0.12);
+  font-size: 13.5px;
+}
+
+.error-notice__icon {
+  display: grid;
+  color: var(--danger);
+}
+
+.error-notice__message {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 2px;
+  line-height: 1.5;
+}
+
+/* The URL-bearing backend string stays available, but folded away. */
+.error-notice__details {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.error-notice__details summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.error-notice__details code {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.error-notice__retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.error-notice__retry:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+

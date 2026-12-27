@@ -1,0 +1,219 @@
+/* ---- page frame -------------------------------------------------------------- */
+
+.page {
+  padding: 28px var(--page-x) 56px;
+  animation: page-in 0.2s ease both;
+}
+
+/* New screens fade in slightly instead of snapping (respects reduced motion). */
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page {
+    animation: none;
+  }
+}
+
+/* One heading for every top-level screen (22px, optional subtitle/aside). */
+.page-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 0 18px;
+}
+
+.page-head__text {
+  min-width: 0;
+}
+
+.page-head__title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.005em;
+}
+
+.page-head__subtitle {
+  margin: 6px 0 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.page-head__aside {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: var(--text-section);
+  font-weight: 700;
+}
+
+.page-count {
+  color: var(--text-3);
+  font-size: 14px;
+}
+
+.page-message {
+  display: grid;
+  max-width: 640px;
+  gap: 16px;
+  justify-items: start;
+  padding: 40px 0;
+}
+
+.page-message--inline {
+  max-width: none;
+  padding: 0 0 20px;
+}
+
+/* Visible loading line above a skeleton; after a few seconds it grows a
+   retry button, so a stalled request is never a kill-the-process situation. */
+.loading-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 0 14px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.loading-notice__retry {
+  padding: 4px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text);
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.loading-notice__retry:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* Shared "nothing to show" block: search idle, no results, empty library. */
+.empty-block {
+  display: grid;
+  max-width: 520px;
+  justify-items: center;
+  gap: 8px;
+  margin: clamp(24px, 12vh, 86px) auto 0;
+  text-align: center;
+}
+
+.empty-block__icon {
+  display: grid;
+  width: 76px;
+  height: 76px;
+  margin-bottom: 8px;
+  border-radius: 50%;
+  place-items: center;
+  color: var(--text-3);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.empty-block__title {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.empty-block__text {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 13.5px;
+  line-height: 1.6;
+}
+
+.empty-block__actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+/* Section heading + count above a result grid (search). */
+.results-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 16px;
+}
+
+.results-head__title {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+@media (max-height: 520px) {
+  /* 520x320 leaves ~270px below the header: shrink the block instead of
+     pushing its button past the fold. */
+  .empty-block {
+    margin-top: 12px;
+    gap: 4px;
+  }
+
+  .empty-block__icon {
+    width: 52px;
+    height: 52px;
+    margin-bottom: 2px;
+  }
+
+  .empty-block__title {
+    font-size: 15px;
+  }
+
+  .empty-block__text {
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+
+  .empty-block__actions {
+    margin-top: 4px;
+  }
+}
+
+.empty-state {
+  margin: 48px 0;
+  color: var(--text-2);
+  font-size: 14px;
+}
+
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.notice {
+  margin: 0 0 18px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  color: var(--text);
+  background: rgba(229, 160, 13, 0.1);
+  font-size: 13px;
+  line-height: 1.55;
+}
+

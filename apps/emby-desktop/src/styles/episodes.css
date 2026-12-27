@@ -1,0 +1,293 @@
+/* ---- episodes ---------------------------------------------------------------------- */
+
+.episodes {
+  --episode-still: clamp(112px, calc(6vw + 64px), 160px);
+  /* The one block that stays full width: mark the switch with a hairline that
+     starts on the same left edge as the text above. */
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+
+  /* Fill the detail column: a 980px cap left a large empty strip at the right
+     on fullscreen windows, while the cast and similar rows already span it. */
+  margin-top: 36px;
+  scroll-margin-top: 20px;
+}
+
+.section-header {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 14px;
+}
+
+.section-title {
+  margin: 0;
+  font-size: var(--text-section);
+  font-weight: 600;
+}
+
+.section-summary {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: var(--text-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Underline tabs, like Plex Web's "Recommended / Library" switcher. */
+.season-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 28px;
+  margin: 0 0 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.season-tab {
+  position: relative;
+  display: inline-flex;
+  height: 42px;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--text-2);
+  background: transparent;
+  font-size: 15px;
+}
+
+.season-tab:hover {
+  color: var(--text);
+}
+
+.season-tab.is-active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.season-tab.is-active::after {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 2px;
+  background: var(--accent);
+  content: "";
+}
+
+.season-tab__count {
+  font-size: 12px;
+  font-weight: 400;
+  opacity: 0.75;
+}
+
+.episode-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.episode-list > li {
+  position: relative;
+  border-bottom: 1px solid var(--line);
+}
+
+.episode-row {
+  display: grid;
+  width: 100%;
+  grid-template-columns: var(--episode-still) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: clamp(10px, calc(0.8vw + 4px), 16px);
+  padding: clamp(10px, calc(0.6vw + 4px), 14px) clamp(48px, calc(1.4vw + 39.6px), 62px)
+    clamp(10px, calc(0.6vw + 4px), 14px) 4px;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  text-align: left;
+}
+
+.episode-row:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.episode-row:disabled {
+  cursor: progress;
+}
+
+.episode-row:disabled:not(.is-pending) {
+  opacity: 0.55;
+}
+
+.episode-row__still {
+  position: relative;
+  display: block;
+  width: var(--episode-still);
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 6px;
+  background: linear-gradient(160deg, #1a1d21, #101214);
+}
+
+.episode-row__still img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.episode-row__still-fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+  font-size: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.episode-row__still-index {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.62);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.episode-row__still-play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--accent-ink);
+  background: rgba(0, 0, 0, 0.26);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.episode-row__still-play svg {
+  width: 17px;
+  height: 17px;
+  padding: 8px;
+  border-radius: 50%;
+  background: rgba(229, 160, 13, 0.94);
+  box-sizing: content-box;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+}
+
+.episode-row:hover:not(:disabled) .episode-row__still-play,
+.episode-row:focus-visible .episode-row__still-play {
+  opacity: 1;
+}
+
+.episode-row__still-progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
+.episode-row__body {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.episode-row__title {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 15.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.episode-row__meta {
+  color: var(--text-3);
+  font-size: var(--text-meta);
+}
+
+.episode-row__overview {
+  /* Full-width rows still keep prose readable: cap the line length, not the row. */
+  display: -webkit-box;
+  max-width: 1100px;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 13.5px;
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.episode-row__state {
+  display: flex;
+  min-width: 44px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.episode-list__item--next .episode-row {
+  border-radius: var(--radius);
+  background: rgba(229, 160, 13, 0.05);
+  box-shadow: inset 3px 0 0 rgba(229, 160, 13, 0.55);
+}
+
+.episode-list__item--next .episode-row:hover:not(:disabled) {
+  background: rgba(229, 160, 13, 0.1);
+}
+
+/* Per-episode watched toggle. Sits outside the play button so clicking the
+   check never starts playback. Amber means watched; grey means unwatched. */
+.episode-watch {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  right: 12px;
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text-2);
+  background: rgba(255, 255, 255, 0.08);
+  transform: translateY(-50%);
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.episode-watch:hover:not(:disabled) {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.episode-watch.is-watched {
+  color: var(--accent);
+  background: rgba(229, 160, 13, 0.16);
+}
+
+.episode-watch.is-watched:hover:not(:disabled) {
+  color: #ffd166;
+  background: rgba(229, 160, 13, 0.26);
+}
+
+.episode-watch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.episode-watch:disabled {
+  cursor: progress;
+  opacity: 0.55;
+}
+

@@ -1,0 +1,117 @@
+/* ---- login and boot ------------------------------------------------------------------ */
+
+/* The glow sits on the column, not the scroller, so the scrollbar gutter matches. */
+.app-shell--login .app-body {
+  background: radial-gradient(ellipse at 50% -10%, rgba(229, 160, 13, 0.12), transparent 55%), var(--field);
+}
+
+.login-page {
+  display: grid;
+  min-height: 100%;
+  place-items: center;
+  padding: 40px 20px;
+}
+
+.login-card {
+  display: grid;
+  width: min(400px, 100%);
+  gap: 14px;
+  padding: 36px 34px 30px;
+  border-radius: 8px;
+  background: rgba(24, 24, 24, 0.94);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--line);
+}
+
+.login-card .brand-mark {
+  justify-self: center;
+  margin-bottom: 4px;
+}
+
+.login-title {
+  margin: 6px 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.login-subtitle {
+  margin: 0 0 6px;
+  text-wrap: balance;
+  color: var(--text-2);
+  font-size: 13.5px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.login-form {
+  display: grid;
+  gap: 16px;
+  margin-top: 4px;
+}
+
+.login-form .button--block {
+  margin-top: 6px;
+}
+
+.field {
+  display: grid;
+  gap: 7px;
+}
+
+.field label {
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.field input {
+  height: 42px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.05);
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.field input::placeholder {
+  color: var(--text-3);
+}
+
+.field input:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.field input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(229, 160, 13, 0.22);
+}
+
+.field input:disabled {
+  opacity: 0.6;
+}
+
+.form-alert {
+  padding: 10px 12px;
+  border-left: 3px solid var(--danger);
+  border-radius: 4px;
+  color: var(--text);
+  background: rgba(229, 101, 107, 0.12);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.boot-screen {
+  display: grid;
+  min-height: 100%;
+  place-content: center;
+  justify-items: center;
+  gap: 22px;
+  color: var(--text-2);
+}
+
+.boot-screen__status {
+  font-size: 13px;
+}
+

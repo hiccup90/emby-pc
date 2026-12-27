@@ -1,0 +1,151 @@
+/* ---- narrow windows ------------------------------------------------------------------- */
+
+/* Short windows: 520x320 is the app minimum, and the first screen must still
+   reach the play button there. The hero gives up its 440px floor and one title
+   step instead of pushing the actions below the fold. */
+@media (max-height: 600px) {
+  .detail-cinema {
+    min-height: clamp(180px, 46vh, 300px);
+    margin-bottom: 22px;
+  }
+
+  .detail-cinema__content {
+    gap: max(5px, calc(8 * var(--hero-unit)));
+    padding-bottom: max(12px, calc(22 * var(--hero-unit)));
+  }
+
+  .detail-title {
+    font-size: max(28px, calc(72 * var(--hero-unit)));
+    line-height: 1.08;
+  }
+
+  .detail-title.is-title-long {
+    font-size: max(24px, calc(52 * var(--hero-unit)));
+  }
+
+  .detail-title.is-title-xlong {
+    font-size: max(20px, calc(40 * var(--hero-unit)));
+  }
+
+  .detail-actions .button--large {
+    min-height: 38px;
+    padding: 0 max(16px, calc(20 * var(--hero-unit)));
+    font-size: 14px;
+  }
+
+  .detail-action-toggle {
+    height: 36px;
+    min-height: 36px;
+    padding: 0 max(11px, calc(14 * var(--hero-unit)));
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 1100px) {
+
+.hub__track {
+    grid-auto-columns: 208px;
+  }
+
+}
+
+@media (max-width: 900px) {
+  .sidebar__skeleton {
+    padding: 12px 14px;
+  }
+
+
+.hub__track {
+    grid-auto-columns: 196px;
+  }
+
+  .poster-grid {
+    grid-template-columns: repeat(auto-fill, 136px);
+    gap: 22px 14px;
+  }
+
+  .poster-grid--landscape {
+    grid-template-columns: repeat(auto-fill, 208px);
+  }
+
+
+}
+
+/* Short windows (the app minimum is 520x320): 40px rows keep the six-library
+   list plus Settings readable without scrolling the whole rail. */
+@media (max-height: 600px) {
+  .sidebar {
+    padding-top: 8px;
+  }
+
+  .sidebar__item {
+    height: 40px;
+  }
+
+  .sidebar__list--views {
+    margin-top: 4px;
+    padding-top: 4px;
+  }
+
+  .sidebar__skeleton {
+    gap: 10px;
+    padding: 4px 0;
+  }
+
+  .sidebar__skeleton span {
+    height: 30px;
+  }
+
+  .sidebar__status {
+    margin-top: 6px;
+  }
+}
+
+@media (max-width: 760px) {
+  /* The hero is narrow here; a right-hand menu would run off screen. */
+  .detail-track__options {
+    right: 0;
+    left: auto;
+    bottom: calc(100% + 6px);
+  }
+
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* ---- detail page: episode highlighted after returning from playback ----------- */
+
+.episode-list__item--focused {
+  border-bottom-color: rgba(229, 160, 13, 0.45);
+}
+
+.episode-list__item--focused .episode-row {
+  border-radius: var(--radius);
+  background: rgba(229, 160, 13, 0.12);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.episode-list__item--focused .episode-row:hover:not(:disabled) {
+  background: rgba(229, 160, 13, 0.18);
+}
+
+.episode-list__item--focused .episode-row__title {
+  color: var(--accent);
+}
+
+@media (max-width: 600px) {
+
+  .episode-watch {
+    right: 8px;
+  }
+}

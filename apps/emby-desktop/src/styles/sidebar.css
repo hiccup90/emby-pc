@@ -1,0 +1,185 @@
+/* ---- sidebar ---------------------------------------------------------------- */
+
+/* Plex Web: an inset translucent panel over the page colour field. Three
+   fixed rows — app entries, libraries, Settings — so a short window scrolls
+   only the library list and can never push Settings out of reach. */
+.sidebar {
+  position: relative;
+  /* Above the page scroller, so the hover flyout is not painted under the
+     hero artwork (both used to sit at z-index 1). */
+  z-index: 3;
+  display: grid;
+  width: var(--sidebar-width);
+  flex: 0 0 var(--sidebar-width);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  /* Attach to the title bar so the rail and the page header share one seam.
+     The extra top padding keeps the first icon where the old 8px inset put it. */
+  margin: 0 0 8px 8px;
+  padding: 14px 0 6px;
+  overflow: hidden;
+  border-radius: 0 0 4px 4px;
+  background: linear-gradient(180deg, var(--bg) 0, var(--sidebar) 26px);
+}
+
+.sidebar__middle {
+  min-height: 0;
+  overflow-y: auto;
+  /* No rail at rest: it would eat 8px of a 64px column. */
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  /* Clipped rows fade out instead of ending in a hard cut, so a scrolling
+     rail always shows that there is more. */
+  mask-image: linear-gradient(180deg, transparent 0, #000 10px, #000 calc(100% - 10px), transparent 100%);
+}
+
+.sidebar:hover .sidebar__middle,
+.sidebar__middle:focus-within {
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+}
+
+/* The rail has no room for text, so a row names itself in a flyout to its
+   right on hover or keyboard focus. Fixed: the scrolling middle would clip an
+   absolutely positioned one. */
+.sidebar__flyout {
+  position: fixed;
+  left: calc(var(--sidebar-width) + 20px);
+  z-index: 30;
+  padding: 4px 9px;
+  border-radius: 4px;
+  background: rgba(20, 22, 25, 0.96);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.sidebar__list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Libraries are a separate group from the app's own navigation. */
+.sidebar__list--views {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+/* Settings stays at the bottom however many libraries the server has. */
+.sidebar__list--footer {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.sidebar__item {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 50px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--text-2);
+  background: transparent;
+  font-size: 15px;
+  text-align: left;
+}
+
+.sidebar__item svg {
+  flex: 0 0 auto;
+  opacity: 0.6;
+}
+
+.sidebar__item:hover {
+  color: #fff;
+}
+
+.sidebar__item:hover svg,
+.sidebar__item.is-active svg {
+  opacity: 1;
+}
+
+.sidebar__item:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Plex Web: amber label and icon plus a thin bar on the left edge, no fill. */
+.sidebar__item.is-active {
+  color: var(--accent);
+}
+
+.sidebar__item.is-active::before {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  content: "";
+}
+
+.sidebar__item.is-active:hover::before {
+  background: #fff;
+}
+
+.sidebar__label {
+  display: none;
+}
+
+/* The rail has no room for a sentence, but a failed library read used to be
+   hidden outright: one short wrapped line under the list, full text in the
+   tooltip. Below 360px tall windows the rail scrolls (see the small-window
+   rules), so this never pushes Settings out of reach on its own. */
+.sidebar__status {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  margin: 10px 0 2px;
+  padding: 0 7px;
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.25;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.sidebar__status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.6;
+}
+
+.sidebar__status.is-error {
+  color: var(--danger);
+}
+
+.sidebar__status.is-error .sidebar__status-dot {
+  opacity: 1;
+}
+
+.sidebar__skeleton {
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+  padding: 8px 0;
+}
+
+/* Same 50px rhythm as the real rows, so the rail does not resize when the
+   library list arrives. */
+.sidebar__skeleton span {
+  width: 32px;
+  height: 34px;
+}
+

@@ -1,0 +1,328 @@
+/* ---- cards ------------------------------------------------------------------- */
+
+.continue-card {
+  /* frame + 8px margin + 24px title + 20px meta: the play button centres on
+     the artwork, not on the whole card including its text. */
+  --continue-card-text-h: 52px;
+  position: relative;
+  display: grid;
+  min-width: 0;
+  align-content: start;
+}
+
+.continue-card__open,
+.poster-card,
+.poster-card__open {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: none;
+  text-align: left;
+}
+
+.continue-card__open,
+.poster-card__open {
+  width: 100%;
+}
+
+.poster-card {
+  /* 8px frame margin + 24px title + 20px meta. */
+  --poster-card-text-h: 52px;
+  position: relative;
+}
+
+.poster-card--bare {
+  --poster-card-text-h: 32px;
+}
+
+.continue-card__open:focus-visible,
+.poster-card__open:focus-visible {
+  outline: none;
+}
+
+.continue-card,
+.poster-card {
+  transition: transform 0.18s ease;
+}
+
+.continue-card:hover,
+.poster-card:hover {
+  transform: translateY(-2px);
+}
+
+.continue-card__frame,
+.poster-card__frame {
+  position: relative;
+  display: block;
+  margin-bottom: 8px;
+  overflow: hidden;
+  border-radius: var(--radius-poster);
+  background: var(--surface);
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.3);
+  transition: box-shadow 0.15s ease;
+}
+
+.continue-card__frame {
+  aspect-ratio: 16 / 9;
+}
+
+.poster-card__frame {
+  aspect-ratio: 2 / 3;
+}
+
+.poster-card--landscape .poster-card__frame {
+  aspect-ratio: 16 / 9;
+}
+
+.continue-card:hover .continue-card__frame,
+.poster-card:hover .poster-card__frame,
+.continue-card__open:focus-visible .continue-card__frame,
+.poster-card__open:focus-visible .poster-card__frame {
+  box-shadow: 0 0 0 2px var(--accent), 0 12px 26px rgba(0, 0, 0, 0.45);
+}
+
+/* The card itself resumes playback; this disc is the visible affordance for
+   that (not a control), so it stays on at rest and brightens on hover. */
+.continue-card__play {
+  position: absolute;
+  top: calc((100% - var(--continue-card-text-h)) / 2);
+  left: 50%;
+  z-index: 1;
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--accent-ink);
+  background: rgba(229, 160, 13, 0.92);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  /* Always visible (touch has no hover) but calm at rest. */
+  opacity: 0.45;
+  transform: translate(-50%, -50%) scale(0.94);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  pointer-events: none;
+}
+
+.continue-card:hover .continue-card__play,
+.continue-card:focus-within .continue-card__play {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+/* Secondary action: visible on hover/keyboard focus, always in the DOM so it
+   can be tabbed to. */
+.continue-card__details {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  place-items: center;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.66);
+  opacity: 0;
+  transition: opacity 0.16s ease, background-color 0.16s ease;
+}
+
+.continue-card:hover .continue-card__details,
+.continue-card:focus-within .continue-card__details {
+  opacity: 1;
+}
+
+.continue-card__details:hover {
+  background: rgba(0, 0, 0, 0.85);
+}
+
+.poster-card__play {
+  position: absolute;
+  top: calc((100% - var(--poster-card-text-h)) / 2);
+  left: 50%;
+  z-index: 1;
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--accent-ink);
+  background: rgba(229, 160, 13, 0.94);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.9);
+  transition: opacity 0.16s ease, transform 0.16s ease, background-color 0.15s ease;
+  pointer-events: none;
+}
+
+.poster-card:hover .poster-card__play,
+.poster-card:focus-within .poster-card__play {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+  pointer-events: auto;
+}
+
+.poster-card__play:hover {
+  background: var(--accent-hover);
+}
+
+.continue-card__title,
+.poster-card__title {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-body);
+  font-weight: 400;
+  line-height: 24px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.continue-card__meta,
+.poster-card__meta {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: var(--text-meta);
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.continue-card__meta {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.continue-card__meta-main {
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Remaining time sits under the artwork with the episode line, so the still
+   stays clean and the numbers line up across the row. */
+.continue-card__remaining {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.continue-card__progress,
+.poster-card__progress {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
+.progress-bar {
+  display: block;
+  height: 4px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.75);
+}
+
+.progress-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.badge-unwatched {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 0;
+  height: 0;
+  border-top: 22px solid var(--accent);
+  border-left: 22px solid transparent;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.45));
+}
+
+.badge-count {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 28px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 4px;
+  color: var(--accent-ink);
+  background: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 22px;
+  text-align: center;
+}
+
+.media-artwork {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.media-artwork img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.25s ease, transform 0.4s ease;
+}
+
+.continue-card:hover .media-artwork img,
+.poster-card:hover .media-artwork img,
+.continue-card__open:focus-visible .media-artwork img,
+.poster-card__open:focus-visible .media-artwork img {
+  transform: scale(1.035);
+}
+
+.media-artwork[data-loaded="true"] img {
+  opacity: 1;
+}
+
+.media-artwork__fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 14%;
+  background: linear-gradient(160deg, #3a3a3a, #2b2b2b);
+}
+
+.media-artwork__fallback span {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .continue-card,
+  .poster-card,
+  .continue-card__play,
+  .poster-card__play {
+    transition: none;
+  }
+}
+

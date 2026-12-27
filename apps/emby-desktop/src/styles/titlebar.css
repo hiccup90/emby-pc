@@ -1,0 +1,211 @@
+/* ---- title bar (custom chrome for the borderless window) ------------------ */
+
+.titlebar {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  height: var(--titlebar-height);
+  flex: 0 0 var(--titlebar-height);
+  align-items: center;
+  padding-left: 18px;
+  background: var(--bg);
+  box-shadow: inset 0 -1px 0 var(--line);
+  user-select: none;
+}
+
+/* The home hero begins at the title bar; dropping the hairline lets the two
+   dark surfaces meet without a visible seam. */
+.app-shell--home .titlebar {
+  box-shadow: none;
+}
+
+.titlebar__lead {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  gap: 8px;
+}
+
+.titlebar__back,
+.titlebar__back-slot {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  margin-left: -8px;
+}
+
+.titlebar__back {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text-2);
+  background: transparent;
+}
+
+.titlebar__back:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.titlebar__drag {
+  height: 100%;
+  flex: 1 1 auto;
+}
+
+.titlebar__controls {
+  display: flex;
+  height: 100%;
+}
+
+.titlebar__button {
+  display: grid;
+  width: 46px;
+  height: 100%;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--text-2);
+  background: transparent;
+}
+
+.titlebar__button:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.titlebar__button--close:hover {
+  color: #fff;
+  background: #c42b1c;
+}
+
+.titlebar__button:focus-visible {
+  outline-offset: -2px;
+}
+
+.brand-mark {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.2em;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.brand-mark__accent {
+  color: var(--accent);
+}
+
+.brand-mark--large {
+  font-size: 30px;
+}
+
+/* ---- account menu ---------------------------------------------------------- */
+
+.account {
+  position: relative;
+  display: flex;
+  height: 100%;
+  align-items: center;
+  padding: 0 10px;
+}
+
+.account__button {
+  display: grid;
+  padding: 3px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.avatar {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--text);
+  background: linear-gradient(135deg, #50565c, #30353a);
+  font-size: 13px;
+  font-weight: 700;
+  transition: box-shadow 0.15s ease;
+}
+
+.account__button:hover .avatar,
+.account__button[aria-expanded="true"] .avatar {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.avatar--large {
+  width: 40px;
+  height: 40px;
+  font-size: 16px;
+}
+
+.account__menu {
+  position: absolute;
+  top: calc(100% - 2px);
+  right: 8px;
+  z-index: 30;
+  width: 264px;
+  padding: 6px;
+  border-radius: var(--radius);
+  background: var(--menu);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35);
+}
+
+.account__identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 6px;
+  padding: 10px 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.account__text {
+  display: grid;
+  min-width: 0;
+}
+
+.account__text strong {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account__text span {
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account__item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--text);
+  background: transparent;
+  text-align: left;
+}
+
+.account__item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.account__item:disabled {
+  color: var(--text-disabled);
+}
+
