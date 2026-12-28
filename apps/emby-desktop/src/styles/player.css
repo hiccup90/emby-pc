@@ -53,9 +53,25 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  opacity: 0.6;
   pointer-events: none;
   user-select: none;
+}
+
+/* Center loading indicator over the full-bleed artwork. Center with inset and
+   margins because the shared `spin` animation owns `transform`. The page's live
+   region already announces the status, so the icon is decorative to assistive
+   tech. */
+.player-spinner {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 48px;
+  height: 48px;
+  border-width: 4px;
+  border-color: rgba(255, 255, 255, 0.45);
+  border-top-color: var(--accent);
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.55));
+  pointer-events: none;
 }
 
 .player-hint {

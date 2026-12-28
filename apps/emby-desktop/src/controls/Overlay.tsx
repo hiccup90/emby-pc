@@ -887,9 +887,9 @@ export default function Overlay() {
   // The player page owns the wording ("播放结束，正在播放下一集…"): the same line
   // exists in the main window but the native video covers it, so the ends of a
   // playback and the auto-play hand-off only ever surface here.
-  const statusText =
-    notice ??
-    (status === "loading" ? "正在载入…" : buffering && status === "playing" ? "缓冲中" : null);
+  // Loading carries no text: the play button shows a spinner and the page
+  // shows the artwork with its own icon; this line is for notices and buffering.
+  const statusText = notice ?? (buffering && status === "playing" ? "缓冲中" : null);
   const busy =
     status === "loading" || (buffering && status === "playing");
   const titleText = meta?.title || null;

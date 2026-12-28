@@ -884,21 +884,22 @@ export default function PlayerPage({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // One short line at most: while loading, the artwork replaces the native
-  // surface and this line is visible on top of it. Once playing, the native
-  // video covers it and the same strings go to the controls window as `error`
-  // and `notice`, which is what the user actually sees.
+  // Loading shows no caption: the page paints the artwork and a spinner under
+  // the native surface. Errors and notices keep their line; while the video is
+  // playing the controls window mirrors the same strings as `error`/`notice`,
+  // which is what the user actually sees.
   const hint = !isDesktop
     ? "需要桌面环境"
     : errorText ??
       notice ??
-      (status === "error"
-        ? "播放失败"
-        : status === "idle"
-          ? "等待播放"
-          : status === "loading"
-            ? "正在载入"
-            : null);
+      (status === "error" ? "播放失败" : null);
+  // The page's live region already announces the status, so the spinner is
+  // decorative for assistive tech.
+  const waiting =
+    isDesktop &&
+    !errorText &&
+    !notice &&
+    (status === "idle" || status === "loading");
 
   return (
     <main
@@ -927,6 +928,7 @@ export default function PlayerPage({
               <img src={artworkUrl} alt="" draggable={false} />
             </div>
           )}
+          {waiting && <span className="player-spinner spinner" aria-hidden="true" />}
           {hint && (
             <p
               className={`player-hint${errorText ? " player-hint--error" : ""}`}
