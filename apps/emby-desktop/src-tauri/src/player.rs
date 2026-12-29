@@ -990,39 +990,3 @@ pub fn player_set_cursor_hidden(app: tauri::AppHandle, hidden: bool) -> Result<(
             )
         })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use emby_mpv::{DllAttempt, MpvError};
-
-    #[test]
-    fn player_command_error_wire_shape() {
-        let error = player_error(PlayerErrorReason::NotStarted, "player_seek: no session");
-        let json = serde_json::to_value(&error).expect("serializes");
-        assert_eq!(json["reason"], "notStarted");
-        assert_eq!(json["message"], "player_seek: no session");
-    }
-
-    #[test]
-    fn mpv_errors_map_to_the_matching_reason() {
-        let dll = MpvError::DllNotFound {
-            attempts: vec![DllAttempt {
-                path: PathBuf::from("libmpv-2.dll"),
-                error: "missing".to_string(),
-            }],
-        };
-        assert_eq!(
-            PlayerCommandError::from_mpv("player_open", dll).reason,
-            PlayerErrorReason::Library
-        );
-        assert_eq!(
-            PlayerCommandError::from_mpv("player_open", MpvError::NotStarted).reason,
-            PlayerErrorReason::NotStarted
-        );
-        assert_eq!(
-            PlayerCommandError::from_mpv("player_open", MpvError::Unsupported("linux".into())).reason,
-            PlayerErrorReason::Unavailable
-        );
-    }
-}

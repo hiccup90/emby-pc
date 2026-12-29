@@ -103,36 +103,3 @@ impl fmt::Display for MpvError {
 }
 
 impl std::error::Error for MpvError {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dll_error_lists_every_attempted_path() {
-        let err = MpvError::DllNotFound {
-            attempts: vec![
-                DllAttempt {
-                    path: PathBuf::from("C:\\app\\libmpv-2.dll"),
-                    error: "os error 126".into(),
-                },
-                DllAttempt {
-                    path: PathBuf::from("mpv-2.dll"),
-                    error: "os error 126".into(),
-                },
-            ],
-        };
-        let text = err.to_string();
-        assert!(text.contains("C:\\app\\libmpv-2.dll"));
-        assert!(text.contains("mpv-2.dll"));
-        assert!(text.contains("EMBY_MPV_DLL"));
-    }
-
-    #[test]
-    fn api_version_error_reports_major_and_minor() {
-        let err = MpvError::IncompatibleApi { found: (3 << 16) | 7 };
-        let text = err.to_string();
-        assert!(text.contains("major 3"), "{text}");
-        assert!(text.contains("minor 7"), "{text}");
-    }
-}

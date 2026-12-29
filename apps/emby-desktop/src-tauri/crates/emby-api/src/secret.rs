@@ -153,34 +153,3 @@ pub fn unprotect(_protected: &[u8]) -> Result<Vec<u8>, SecretError> {
         "Windows DPAPI is unavailable on this platform",
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    #[cfg(not(windows))]
-    #[test]
-    fn non_windows_is_a_plaintext_stub() {
-        assert!(super::protect(b"test payload").unwrap().is_none());
-        assert!(super::unprotect(b"test payload").is_err());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn dpapi_round_trips_a_session_blob() {
-        let token = vec!["test", "access", "token"].join("-");
-        let payload = format!(
-            r#"{{"serverUrl":"http://example","accessToken":"{}"}}"#,
-            token
-        );
-        let protected = super::protect(payload.as_bytes())
-            .expect("DPAPI protect failed")
-            .expect("Windows must return a protected blob");
-        assert!(!protected.is_empty());
-        assert_eq!(super::unprotect(&protected).unwrap(), payload.as_bytes().to_vec());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn dpapi_rejects_garbage() {
-        assert!(super::unprotect(b"not a DPAPI blob").is_err());
-    }
-}

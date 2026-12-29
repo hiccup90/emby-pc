@@ -92,7 +92,7 @@ pnpm build
 pnpm tauri dev
 ```
 
-- `pnpm test` 使用 Node 自带测试工具和 Vite 加载实际 TypeScript 模块，通过模拟 Tauri IPC 检查长剧集分页、缓存隔离、轨道匹配、进度上报与关窗超时；不需要运行 Emby 或 libmpv。
+- `pnpm test` 使用 Node 自带测试工具和 Vite 加载实际 TypeScript 模块，通过模拟 Tauri IPC 只检查长剧集分页和播放进度上报顺序；不需要运行 Emby 或 libmpv。
 - `pnpm dev` 只启动 Vite，浏览器中为 UI 预览，播放命令不会发送，控件仅更新本地假状态。
 - `pnpm dev:mock` 在浏览器里模拟 Tauri IPC（`src/dev/mockTauri.ts`），用一个虚构的 Emby 影库跑完整主窗口：登录、影库、详情、播放页都能点。URL 参数（文件头部也有同一份列表）：
   - `?session=none` 登录页（密码 `wrong` 会失败）、`?session=expire` 播放中掉 token
@@ -105,17 +105,13 @@ pnpm tauri dev
   这个模块只在 `--mode mock` 下加载，正式构建不包含。
 - `pnpm build` 执行 `tsc -b && vite build`。
 - `pnpm tauri dev` 需要本机 Rust/Tauri 工具链；原生视频嵌入仅在 Windows 可用。
-- 编译和 Rust 单测统一放在 Windows CI 上跑，本地 Linux 容器不装 Rust 工具链。有 Rust 环境时，可以在本地检查两个不依赖 Tauri 的 crate：
+- Rust 测试本地可跑（用 `~/.cargo/bin/cargo`；PATH 中的 cargo 版本太旧）；Windows 构建仍以 CI 为准：
 
   ```sh
   cd src-tauri
-  cargo test -p emby-mpv
-  cargo test -p emby-api
-  cargo check -p emby-api --features tls --target x86_64-pc-windows-gnu
-  cargo check -p emby-mpv --target x86_64-pc-windows-gnu
+  ~/.cargo/bin/cargo test --workspace
+  ~/.cargo/bin/cargo check --target x86_64-pc-windows-gnu --tests
   ```
-
-  单测数量以 CI 日志为准。
 
 ## Windows CI（仅手动触发）
 

@@ -73,7 +73,7 @@ pub(super) fn region_rects(width: u32, height: u32, bands: Bands, margin: i32) -
 }
 
 /// Half-open screen-space hit test: left/top are inside, right/bottom are not.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(super) fn point_in_rect(
     cursor: (i32, i32),
     (x, y, width, height): (i32, i32, u32, u32),
@@ -83,7 +83,7 @@ pub(super) fn point_in_rect(
     cursor.0 >= x && cursor.0 < right && cursor.1 >= y && cursor.1 < bottom
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(super) fn point_in_region_rect(cursor: (i32, i32), (left, top, right, bottom): RegionRect) -> bool {
     cursor.0 >= left && cursor.0 < right && cursor.1 >= top && cursor.1 < bottom
 }
@@ -227,7 +227,7 @@ impl MoveBudget {
         MoveDecision::Schedule(retry)
     }
 
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     pub(super) fn take_retry(&mut self, retry: MoveRetry) -> bool {
         if self.pending != Some(retry) {
             return false;

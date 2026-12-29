@@ -11,7 +11,7 @@ use super::geometry::{
     active_bands, build_region_rects, compute_geometry, geometry_needs_move, overlay_margin, Bands,
     MoveDecision,
 };
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 use super::geometry::MoveRetry;
 use super::state::{OverlayState, UiMode};
 use super::window::{apply_bounds, apply_region, show_controls};
@@ -27,7 +27,7 @@ impl OverlayState {
     /// Only the still-exhausted window can own this ticket. At its deadline
     /// `present` can either do nothing or charge a fresh budget, never re-arm
     /// the exhausted one. Do not consume a newer window's ticket on late delivery.
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     pub(super) fn take_move_retry(&self, retry: MoveRetry, now: Instant) -> bool {
         let mut inner = self.lock();
         if now < retry.deadline || !inner.move_budget.take_retry(retry) {

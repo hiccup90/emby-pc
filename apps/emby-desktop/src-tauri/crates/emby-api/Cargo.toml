@@ -27,8 +27,3 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
 ] }
-
-[dev-dependencies]
-# Only used by the loopback HTTP tests; tokio is already in the workspace lock
-# through Tauri, so this adds no new crate to the application graph.
-tokio = { version = "1", features = ["macros", "rt", "time"] }
