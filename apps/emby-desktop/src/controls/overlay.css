@@ -394,7 +394,7 @@ input:focus:not(:focus-visible) {
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 16px;
-  padding: 0 16px 6px;
+  padding: 0 16px 4px;
 }
 
 .ov-group {
@@ -839,40 +839,25 @@ input:focus:not(:focus-visible) {
 
 @media (max-width: 760px) {
   /* Hiding the slider left the mute button as the only volume control. Keep a
-     48px track instead: still draggable, small enough for the two-row bar. */
+     48px track instead: still draggable, small enough for the compact bar. */
   .ov-slider--volume {
     width: 48px;
     flex: 0 0 48px;
     margin: 0 4px 0 2px;
   }
 
-  /* One line cannot hold the transport, the clock and seven controls (the
-   * intro pill and the 48px volume track make it worse). Put the transport on
-   * the left, time on top and the action row underneath; everything stays
-   * inside the existing bottom strip. */
+  /* Keep the transport, clock and actions on one row; tighten the gaps and
+     side padding so the right-hand group still fits just above 600px. */
   .ov-controls {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-rows: 18px 36px;
-    align-content: center;
-    gap: 0 8px;
-    padding: 0 8px 6px;
+    gap: 8px;
+    padding: 0 8px 4px;
   }
 
   .ov-controls .ov-group--left {
-    grid-row: 2;
-    grid-column: 1;
     gap: 2px;
   }
 
-  .ov-controls .ov-group--center {
-    grid-row: 1;
-    grid-column: 1 / -1;
-    justify-self: center;
-  }
-
   .ov-controls .ov-group--right {
-    grid-row: 2;
-    grid-column: 3;
     justify-content: flex-end;
     gap: 0;
   }
@@ -902,6 +887,34 @@ input:focus:not(:focus-visible) {
 }
 
 @media (max-width: 600px) {
+  /* The smallest window keeps every control on the single row by shrinking the
+     buttons instead of adding a second row back to the bar. */
+  .ov-controls {
+    gap: 4px;
+    padding: 0 6px 4px;
+  }
+
+  .ov-btn {
+    width: 28px;
+    height: 28px;
+  }
+
+  .ov-btn--play {
+    width: 32px;
+    height: 32px;
+  }
+
+  .ov-cluster {
+    gap: 2px;
+    margin: 0 2px;
+  }
+
+  .ov-btn--skip-intro {
+    width: auto;
+    height: 28px;
+    padding: 0 6px;
+  }
+
   .overlay__top {
     gap: 8px;
     padding: 10px 8px 0 10px;

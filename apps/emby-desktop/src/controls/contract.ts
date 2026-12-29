@@ -11,7 +11,7 @@ import type { PlaybackMeta, PlayerSnapshot, PlayerStats } from "../player/contra
  * `overlay.css` never repeats the number. It mirrors `COLLAPSED_HEIGHT` in
  * `src-tauri/src/overlay/geometry.rs`, which owns the actual window geometry.
  */
-export const OVERLAY_BAR_HEIGHT = 84;
+export const OVERLAY_BAR_HEIGHT = 72;
 /**
  * Expanded overlay window height (bar + track popover) in logical pixels. The
  * Rust `EXPANDED_HEIGHT` mirror shrinks it on windows shorter than this.
