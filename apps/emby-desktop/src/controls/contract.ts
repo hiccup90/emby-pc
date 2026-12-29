@@ -6,20 +6,6 @@
 import type { PlaybackMeta, PlayerSnapshot, PlayerStats } from "../player/contract";
 
 /**
- * Collapsed overlay window height in logical pixels. The single source for the
- * overlay layout: `controls/main.tsx` publishes it as `--ov-bar-h`, so
- * `overlay.css` never repeats the number. It mirrors `COLLAPSED_HEIGHT` in
- * `src-tauri/src/overlay/geometry.rs`, which owns the actual window geometry.
- */
-export const OVERLAY_BAR_HEIGHT = 72;
-/**
- * Expanded overlay window height (bar + track popover) in logical pixels. The
- * Rust `EXPANDED_HEIGHT` mirror shrinks it on windows shorter than this.
- */
-const OVERLAY_EXPANDED_HEIGHT = 352;
-/** Expanded panel is the space above the bar (`--ov-panel-h`). */
-export const OVERLAY_PANEL_HEIGHT = OVERLAY_EXPANDED_HEIGHT - OVERLAY_BAR_HEIGHT;
-/**
  * Top-left return/logo strip in logical pixels. The controls window covers the
  * whole video rectangle now; its window region exposes this corner plus the
  * bottom bar. Mirrors `TOP_BAND_HEIGHT` in `src-tauri/src/overlay.rs`.

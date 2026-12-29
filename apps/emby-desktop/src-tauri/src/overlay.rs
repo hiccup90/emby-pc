@@ -232,4 +232,22 @@ mod tests {
         // Video top is at 90; the window top is 40 above it.
         assert_eq!(shipped.1 + NC_SAFE_MARGIN as i32, 90);
     }
+
+    #[test]
+    fn control_bar_height_scales_with_window_height() {
+        let bottom = |height| active_bands(1280, height, 1.0, false).bottom_height;
+        assert_eq!(bottom(320), 64);
+        assert_eq!(bottom(430), 64);
+        assert_eq!(bottom(665), 68);
+        assert_eq!(bottom(900), 72);
+        assert_eq!(bottom(1200), 72);
+
+        // The same logical bar at 200% scaling, rounded to physical pixels.
+        let retina = |height: u32| active_bands(2560, height * 2, 2.0, false).bottom_height;
+        assert_eq!(retina(431), 128);
+        assert_eq!(retina(665), 136);
+
+        // Expanding the menu still exposes the fixed 352px strip.
+        assert_eq!(active_bands(1280, 800, 1.0, true).bottom_height, 352);
+    }
 }

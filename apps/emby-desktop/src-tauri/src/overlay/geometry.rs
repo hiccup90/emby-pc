@@ -237,10 +237,24 @@ impl MoveBudget {
     }
 }
 
-/// `OVERLAY_BAR_HEIGHT` / `OVERLAY_EXPANDED_HEIGHT` (src/controls/contract.ts)
-/// and `--ov-bar-h` / `--ov-panel-h` (src/controls/overlay.css).
-const COLLAPSED_HEIGHT: f64 = 72.0;
+/// Expanded strip height: the bar plus the popover panel. The collapsed bar
+/// scales with the window height instead of using one fixed height. Mirrors
+/// `--ov-bar-h` / `--ov-panel-h` in src/controls/overlay.css; those formulas
+/// must stay in sync with [`collapsed_height`] and this constant.
 pub(super) const EXPANDED_HEIGHT: f64 = 352.0;
+
+/// The collapsed transport bar in logical pixels. It grows continuously from
+/// 64px in a 430px-tall window to 72px at 900px and above, so the bar follows
+/// the window instead of landing on fixed steps.
+fn collapsed_height(window_height: u32, scale: f64) -> f64 {
+    let logical_height = if scale > 0.0 {
+        window_height as f64 / scale
+    } else {
+        0.0
+    };
+    let t = ((logical_height - 430.0) / (900.0 - 430.0)).clamp(0.0, 1.0);
+    64.0 + (72.0 - 64.0) * t
+}
 
 /// Logical (CSS px) size of the top-left return/logo strip. The region only
 /// exposes this corner, not a full-width band, so clicks on the rest of the
@@ -309,7 +323,7 @@ pub(super) fn active_bands(window_width: u32, window_height: u32, scale: f64, ex
     let bottom = if expanded {
         (EXPANDED_HEIGHT * scale).round().max(1.0) as u32
     } else {
-        (COLLAPSED_HEIGHT * scale).round().max(1.0) as u32
+        (collapsed_height(window_height, scale) * scale).round().max(1.0) as u32
     }
     .min(window_height);
     let top_height = ((TOP_BAND_HEIGHT * scale).round().max(1.0) as u32).min(window_height);

@@ -4,16 +4,37 @@
  * block left, transport centre, volume / tracks / fullscreen right.
  *
  * Window: collapsed bar + expanded track popover, bottom-anchored over the video
- * and inset by the resize band. The two heights are NOT repeated here: `controls/main.tsx` publishes `--ov-bar-h` and `--ov-panel-h` from the
- * OVERLAY_* constants in contract.ts, which mirror COLLAPSED_HEIGHT /
- * EXPANDED_HEIGHT in src-tauri/src/overlay/geometry.rs.
+ * and inset by the resize band. The bar height scales continuously with the
+ * window height and the controls with the window width; the Rust window
+ * geometry mirrors the bar formula in src-tauri/src/overlay/geometry.rs.
  * Colours and type follow the main-window tokens in src/styles.css.
  */
 
 :root {
   color-scheme: dark;
-  /* Set from contract.ts at startup (see controls/main.tsx). */
+  /*
+   * Fluid control sizing. The bar grows from 64px to 72px over a 430–900px-tall
+   * window; icon buttons grow from 28px to 36px (play 32–44px, capped by the
+   * free bar height) and gaps from 4px to 16px over a 520–1600px-wide one. The
+   * bar formula mirrors `collapsed_height` / `EXPANDED_HEIGHT` in
+   * src-tauri/src/overlay/geometry.rs; keep the two in sync.
+   */
   --ov-seek-h: 24px;
+  --ov-bar-pad-bottom: 4px;
+  --ov-bar-h: clamp(64px, calc(56.680851px + 1.702128vh), 72px);
+  --ov-panel-h: calc(352px - var(--ov-bar-h));
+  --ov-content-h: calc(var(--ov-bar-h) - var(--ov-seek-h) - var(--ov-bar-pad-bottom));
+  --ov-btn-size: clamp(28px, calc(24.148148px + 0.740741vw), 36px);
+  --ov-play-size: min(clamp(32px, calc(26.222222px + 1.111111vw), 44px), var(--ov-content-h));
+  --ov-pad-x: clamp(6px, calc(1.185185px + 0.925926vw), 16px);
+  --ov-controls-gap: clamp(4px, calc(-1.777778px + 1.111111vw), 16px);
+  --ov-left-gap: clamp(2px, calc(-0.888889px + 0.555556vw), 8px);
+  --ov-right-gap: clamp(0px, calc(-0.962963px + 0.185185vw), 2px);
+  --ov-cluster-gap: clamp(2px, calc(1.037037px + 0.185185vw), 4px);
+  --ov-volume-w: clamp(48px, calc(30.666667px + 3.333333vw), 84px);
+  --ov-skip-h: clamp(28px, calc(26.074074px + 0.370370vw), 32px);
+  --ov-skip-pad-x: clamp(6px, calc(3.111111px + 0.555556vw), 12px);
+  --ov-skip-font: clamp(11px, calc(10.518519px + 0.092593vw), 12px);
   /* Main-window tokens (src/styles.css). */
   --ov-accent: #e5a00d;
   --ov-accent-ink: #1f2326;
@@ -393,8 +414,8 @@ input:focus:not(:focus-visible) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 16px;
-  padding: 0 16px 4px;
+  gap: var(--ov-controls-gap);
+  padding: 0 var(--ov-pad-x) var(--ov-bar-pad-bottom);
 }
 
 .ov-group {
@@ -406,7 +427,7 @@ input:focus:not(:focus-visible) {
 
 .ov-group--left {
   justify-content: flex-start;
-  gap: 8px;
+  gap: var(--ov-left-gap);
 }
 
 .ov-group--center {
@@ -417,7 +438,7 @@ input:focus:not(:focus-visible) {
 
 .ov-group--right {
   justify-content: flex-end;
-  gap: 2px;
+  gap: var(--ov-right-gap);
 }
 
 /* Audio / subtitle / chapters / info read as one group, separated from
@@ -425,14 +446,14 @@ input:focus:not(:focus-visible) {
 .ov-cluster {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin: 0 4px;
+  gap: var(--ov-cluster-gap);
+  margin: 0 var(--ov-cluster-gap);
 }
 
 .ov-btn {
   display: grid;
-  width: 36px;
-  height: 36px;
+  width: var(--ov-btn-size);
+  height: var(--ov-btn-size);
   flex: 0 0 auto;
   place-items: center;
   padding: 0;
@@ -457,8 +478,8 @@ input:focus:not(:focus-visible) {
 
 /* Play/pause (and retry) sit in a dark disc, as in Plex. */
 .ov-btn--play {
-  width: 44px;
-  height: 44px;
+  width: var(--ov-play-size);
+  height: var(--ov-play-size);
   border-radius: 50%;
   background: rgba(0, 0, 0, 0.42);
   color: #ffffff;
@@ -474,14 +495,14 @@ input:focus:not(:focus-visible) {
 .ov-btn--skip-intro {
   width: auto;
   min-width: 0;
-  height: 32px;
+  height: var(--ov-skip-h);
   flex: 0 0 auto;
-  padding: 0 12px;
+  padding: 0 var(--ov-skip-pad-x);
   border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 999px;
   background: rgba(12, 14, 16, 0.58);
   color: var(--ov-text);
-  font-size: 12px;
+  font-size: var(--ov-skip-font);
   font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -818,15 +839,14 @@ input:focus:not(:focus-visible) {
   --ov-thumb: 12px;
   --ov-thumb-offset: 6px;
   --ov-track: 3px;
-  width: 84px;
-  /* The only control that can give way: below ~830px the fixed 84px track made
-     the right-hand group wider than its 1fr column, and with `justify-content:
-     flex-end` its buttons slid left under the centred clock. Shrink the track
-     (still draggable down to 48px) instead of overflowing the column. */
-  flex: 0 1 84px;
+  width: var(--ov-volume-w);
+  /* The only control that can give way: when the fluid sizing still leaves too
+     little width in the right-hand column, shrink the track (still draggable
+     down to 48px) instead of sliding the buttons under the centred clock. */
+  flex: 0 1 var(--ov-volume-w);
   min-width: 48px;
   /* Room for the input, which overhangs the rail by half a thumb. */
-  margin: 0 10px 0 4px;
+  margin: 0 calc(var(--ov-cluster-gap) * 2.5) 0 var(--ov-cluster-gap);
 }
 
 /* The intro pill adds a seventh control to the right-hand group. In narrow
@@ -838,83 +858,14 @@ input:focus:not(:focus-visible) {
 }
 
 @media (max-width: 760px) {
-  /* Hiding the slider left the mute button as the only volume control. Keep a
-     48px track instead: still draggable, small enough for the compact bar. */
-  .ov-slider--volume {
-    width: 48px;
-    flex: 0 0 48px;
-    margin: 0 4px 0 2px;
-  }
-
-  /* Keep the transport, clock and actions on one row; tighten the gaps and
-     side padding so the right-hand group still fits just above 600px. */
-  .ov-controls {
-    gap: 8px;
-    padding: 0 8px 4px;
-  }
-
-  .ov-controls .ov-group--left {
-    gap: 2px;
-  }
-
-  .ov-controls .ov-group--right {
-    justify-content: flex-end;
-    gap: 0;
-  }
-
-  /* 30px was below a comfortable target; keep 32 and give up the playback
-     info panel instead, which is the least used control in the row. */
-  .ov-btn {
-    width: 32px;
-    height: 32px;
-  }
-
-  .ov-btn--play {
-    width: 36px;
-    height: 36px;
-  }
-
+  /* The fluid controls cannot make room for the fourth cluster button below
+     this width; drop the playback-info panel, the least used control. */
   .ov-btn--info {
     display: none;
-  }
-
-  .ov-btn--skip-intro {
-    width: auto;
-    height: 30px;
-    padding: 0 8px;
-    font-size: 11px;
   }
 }
 
 @media (max-width: 600px) {
-  /* The smallest window keeps every control on the single row by shrinking the
-     buttons instead of adding a second row back to the bar. */
-  .ov-controls {
-    gap: 4px;
-    padding: 0 6px 4px;
-  }
-
-  .ov-btn {
-    width: 28px;
-    height: 28px;
-  }
-
-  .ov-btn--play {
-    width: 32px;
-    height: 32px;
-  }
-
-  .ov-cluster {
-    gap: 2px;
-    margin: 0 2px;
-  }
-
-  .ov-btn--skip-intro {
-    width: auto;
-    height: 28px;
-    padding: 0 6px;
-  }
-
   .overlay__top {
     gap: 8px;
     padding: 10px 8px 0 10px;
