@@ -6,7 +6,7 @@
  * Window: collapsed bar + expanded track popover, bottom-anchored over the video
  * and inset by the resize band. The two heights are NOT repeated here: `controls/main.tsx` publishes `--ov-bar-h` and `--ov-panel-h` from the
  * OVERLAY_* constants in contract.ts, which mirror COLLAPSED_HEIGHT /
- * EXPANDED_HEIGHT in src-tauri/src/overlay.rs.
+ * EXPANDED_HEIGHT in src-tauri/src/overlay/geometry.rs.
  * Colours and type follow the main-window tokens in src/styles.css.
  */
 
@@ -852,7 +852,7 @@ input:focus:not(:focus-visible) {
    * inside the existing bottom strip. */
   .ov-controls {
     grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-rows: 30px 36px;
+    grid-template-rows: 18px 36px;
     align-content: center;
     gap: 0 8px;
     padding: 0 8px 6px;

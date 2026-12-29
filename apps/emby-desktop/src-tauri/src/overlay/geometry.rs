@@ -239,7 +239,7 @@ impl MoveBudget {
 
 /// `OVERLAY_BAR_HEIGHT` / `OVERLAY_EXPANDED_HEIGHT` (src/controls/contract.ts)
 /// and `--ov-bar-h` / `--ov-panel-h` (src/controls/overlay.css).
-const COLLAPSED_HEIGHT: f64 = 96.0;
+const COLLAPSED_HEIGHT: f64 = 84.0;
 pub(super) const EXPANDED_HEIGHT: f64 = 352.0;
 
 /// Logical (CSS px) size of the top-left return/logo strip. The region only
