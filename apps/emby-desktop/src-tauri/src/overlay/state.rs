@@ -425,6 +425,42 @@ impl OverlayState {
         }
     }
 
+    /// Follow a main-window move/resize from the native event. The player page's
+    /// video slot is a full-window layer, so its rectangle is always the client
+    /// area: mirror that size into the last sync and present immediately.
+    /// Waiting for the page's ResizeObserver -> rAF -> IPC round-trip made the
+    /// controls window (and the bar height it derives from its own height)
+    /// trail the window edge by a frame or more during a live resize.
+    fn follow_main_window(&self, app: &AppHandle) {
+        let Some(main) = app.get_webview_window(MAIN_LABEL) else {
+            return;
+        };
+        let Ok(size) = main.inner_size() else {
+            return;
+        };
+        let Ok(scale) = main.scale_factor() else {
+            return;
+        };
+        if !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
+        let mut inner = self.lock();
+        if let Some(sync) = inner.sync.as_mut() {
+            sync.x = 0.0;
+            sync.y = 0.0;
+            sync.w = size.width as f64 / scale;
+            sync.h = size.height as f64 / scale;
+            sync.dpr = scale;
+        }
+        // A live move/resize must follow every event. The per-second relocation
+        // budget is an anti-oscillation guard for geometry that can re-trigger
+        // itself; charging a drag to it would drop updates after 60 moves and
+        // defer them to the end of its window. Re-entrant events from our own
+        // placement are still dropped by the caller's `applying_geometry`
+        // check, and `geometry_needs_move` drops sub-pixel jitter.
+        inner.move_budget.reset();
+    }
+
     pub fn on_main_geometry(&self, app: &AppHandle) {
         if !self.is_player_mode() {
             return;
@@ -436,6 +472,7 @@ impl OverlayState {
             log_diag("geometry: on_main_geometry event dropped (applying_geometry)");
             return;
         }
+        self.follow_main_window(app);
         if let Err(err) = self.present(app) {
             eprintln!("[overlay] could not follow main window: {err}");
         }
