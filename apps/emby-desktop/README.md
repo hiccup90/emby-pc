@@ -2,12 +2,14 @@
 
 本文记录已确认的产品范围、当前实现状态，以及本地和 Windows CI 的验证方式。应用仍处于 prototype 阶段：已接入 Emby 登录、影库、详情、播放与进度上报，UI 通过 libmpv 播放真实媒体。2026-11-09 已在 Windows 实机连真实 Emby 服务器走过一轮验收清单，结果见“当前实现状态”里的验证范围。
 
+2026-12-30 的第一批完善（播放协议与选源、外挂字幕与样式、快捷键/OSD、倍速、片尾提示、多选筛选、缓存与懒加载、窗口置顶/托盘、设置版本化）已通过本地构建与单测，尚未在 Windows 实机验收；验收点见“第一批完善（2026-12-30）的新增验收点”。
+
 ## 产品要求（已确认）
 
 - 应用已并入 `main`；旧 Qt 项目归档在 tag `archive/qt-final`。
 - 目标平台为 Windows 10/11；产品只支持 Emby。
 - UI 使用 React + TypeScript + Tauri 2；播放引擎使用 libmpv。
-- 首版范围：登录、媒体库浏览、媒体详情、播放与暂停、seek、音量、续播/进度，以及基本音轨和字幕选择。
+- 首版范围：登录、媒体库浏览（含多选筛选）、媒体详情、播放与暂停、seek、音量、倍速、续播/进度，音轨与字幕（内嵌/外挂、延迟、样式、首选语言）、片尾提示，以及窗口置顶与最小化到托盘。
 - 不做下载、直播、音乐或弹幕。播放器 control bar 应美观且可隐藏；不要求控件覆盖视频画面。
 - Dolby Vision 暂不做。尽量使用 mpv 默认行为和配置；HDR10 是否属于首版要求尚未确认，不在此作额外保证。
 - 不迁移旧配置或凭据；新应用使用新的配置命名空间。
@@ -16,10 +18,10 @@
 
 - Tauri 2 负责窗口、IPC 和生命周期；React 负责界面与播放控件；`src-tauri/crates/emby-mpv` 负责动态加载 `libmpv-2.dll` 并管理 mpv 实例。
 - libmpv 通过 `--wid` 嵌入主窗口内的 Win32 子窗口 `EmbyVideoHost`；前端通过 `video_sync` 同步视频区域的坐标、尺寸和 DPI。
-- Tauri 命令包括 `video_sync`、`player_open`、`player_set_paused`、`player_seek`、`player_set_volume`、`player_set_muted`、`player_set_track`、`player_stop`、`player_toggle_fullscreen`、`player_subscribe`；播放状态快照通过 Tauri Channel 推送。
+- Tauri 命令包括 `video_sync`、`player_open`、`player_set_paused`、`player_seek`、`player_set_volume`、`player_set_muted`、`player_set_track`、`player_set_speed`、`player_set_delay`、`player_stop`、`player_toggle_fullscreen`、`player_subscribe`；播放状态快照通过 Tauri Channel 推送。
 - Emby 能力由 `src-tauri/crates/emby-api` 提供：登录、会话持久化、视图与条目查询、`PlaybackInfo`、进度上报和图片 URL。`src-tauri/src/emby.rs` 暴露 Tauri 命令：
   - 会话：`emby_login`、`emby_logout`、`emby_session_boot`
-  - 浏览：`emby_views`、`emby_items`、`emby_item`、`emby_resume`、`emby_similar`、`emby_person_items`
+  - 浏览：`emby_views`、`emby_items`（可选 `genreIds`/`tagIds`/`years`/`officialRatings`/`enableTotalRecordCount`）、`emby_library_filters`、`emby_item`、`emby_resume`、`emby_similar`、`emby_person_items`
   - 播放：`emby_playback_target`、`emby_report_playback`
   - 修改：`emby_set_played`、`emby_set_favorite`、`emby_delete_info`、`emby_delete_items`、`emby_remote_search`、`emby_remote_search_apply`
   - 其它：`emby_image_url`（只给没有条目数据的单张图：演员头像、播放器 logo）、`settings_get`/`settings_set`
@@ -32,14 +34,24 @@
 - 前端播放层位于 `src/player/`：`contract.ts`、`tauri.ts`、`usePlayer.ts`、`useVideoSync.ts`、`PlayerPage.tsx`。
 - 控制条是独立的透明窗口 `controls`（`controls.html`；代码在 `src/controls/` 和 `src-tauri/src/overlay.rs`），叠在视频底部。播放中 2.5 秒无操作自动隐藏，鼠标在视频上移动或点击时重新出现；音轨/字幕菜单在控制条上方展开。
 - mpv 子窗口会吞掉鼠标事件，所以“点击视频激活窗口”和“双击视频切换全屏”由 `overlay.rs` 的光标轮询线程实现，不依赖网页里的点击事件。
-- 界面位于 `src/screens/`（登录、影库、详情）并由 `src/emby/` 调用 Tauri 命令：登录页提交服务器地址、用户名和密码；影库展示服务器返回的视图、条目和“继续观看”；详情页的播放按钮调用 `emby_playback_target`，拿到直链后交给播放页。
+- 界面位于 `src/screens/`（登录、影库、详情、搜索、演员、设置）并由 `src/emby/` 调用 Tauri 命令：登录页提交服务器地址、用户名和密码；影库展示服务器返回的视图、条目和“继续观看”；详情页的播放按钮调用 `emby_playback_target`，拿到直链后交给播放页。
+- 影库工具栏的“筛选”支持类型/流派、年份、分级、标签以及未看/收藏（组内 OR、组间 AND），先勾选再“应用”。筛选选项来自 `emby_library_filters`（`/Genres`、`/Tags`、`/Years`、`/OfficialRatings`；单个端点 404/405/501 时该组为空）；条目查询带 `GenreIds`/`TagIds`/`Years`/`OfficialRatings` 与 `Filters=IsUnplayed,IsFavorite`，`OfficialRatings` 在 Rust 侧由逗号转为 `|`。每个视图的排序、类型与筛选保存在设置里。
+- 数据请求集中到 `src/emby/`：列表/详情/首页/搜索使用带作用域的内存 SWR 缓存（约 30 秒新鲜度，按 server+user 隔离，退出登录清空）；详情与列表先显示缓存再后台刷新，刷新失败保留旧内容并提示；离开播放页或修改已看/收藏后失效用户态缓存。首页各库行用 IntersectionObserver 接近视口才加载，并请求 `EnableTotalRecordCount=false`；主窗口数据请求经全局队列限制为 6 并发。页面滚动位置沿用原有恢复逻辑。
 - 剧集列表按季、集顺序分页读取，详情页和播放器共享当前登录期间的结果。普通播放以服务器最新续播点为准；明确选择“重新播放”时从头开始。音轨、字幕和片头缓存按服务器、用户和剧集或影片隔离。
-- 播放中每 10 秒上报一次进度；暂停/继续、seek、播放结束和离开播放页也会按顺序上报。切集不等待旧报告的网络响应；关闭主窗口时最多等 1.5 秒让报告队列完成，超时仍会关闭，因此断网时最后一次进度可能无法保存。
+- 播放源只接受 `SupportsDirectPlay` 或 `SupportsDirectStream` 的源（非远程 DirectPlay → DirectStream → 远程 DirectPlay），优先 `DirectStreamUrl`，缺失时按 Emby Web 规则拼 static URL；`absolutize` 会去掉 base path 与路径里重复的 `/emby`。`PlaybackInfo` 带续播 `StartTimeTicks`、`MaxStreamingBitrate=200000000`、`EnableDirect*` 与 `EnableTranscoding=false`，DeviceProfile 声明 `SubtitleProfiles`（文本 External、图形 Embed）。需要转码的条目仍会提示无法直接播放（转码未做）。
+- 播放中每 10 秒上报一次进度；暂停/继续、seek、切轨、播放结束和离开播放页也会按顺序上报。`PlayMethod` 取自选源（DirectPlay/DirectStream），stop/ended 不再带 `EventName`，并上报 `AudioStreamIndex`/`SubtitleStreamIndex`/`PlaybackRate`。切集不等待旧报告的网络响应；关闭主窗口时最多等 1.5 秒，但 stop/ended 会在发送前同步写入 WebView 的 localStorage（`emby.pendingPlaybackReports`，最多 20 条、保留 7 天、按 `itemId|playSessionId` 去重），登录或启动恢复会话成功后后台补报：只处理同一服务器/用户，`LastPlayedDate` 不早于停止时间（2 秒容差）视为已记录而丢弃，404/`invalid_request` 丢弃，网络/鉴权失败保留并中止本批。待补报记录不包含 token。
+- 播放器字幕来自所选媒体源的 `SubtitleStreams`：文本外挂字幕（`DeliveryUrl` 或回退的 Subtitle 流 URL，带同源 `api_key`）在 `file-loaded` 后以 `sub-add` 载入并保留原来的 `sid`；内嵌轨由 mpv `ff-index` 映射回 Emby 索引，外挂轨用请求中的 `index`。菜单优先显示 `sub-add` 的标题并标“外挂”。轨道选择优先级为条目记忆 > 设置的首选语言 > mpv 默认（`off` 表示关闭）；只有手动切轨才写入条目记忆，自动选择不写入。切轨后由快照的 `audioStreamIndex`/`subtitleStreamIndex` 变化触发一次进度上报。
+- 字幕样式（字号、颜色、描边、背景、位置）来自设置，仅在字段有值时映射为 mpv 初始选项（`sub-font-size`、`sub-color`、`sub-border-size`、`sub-back-color` + `sub-border-style=background-box`、`sub-pos`），并插在用户 `mpv.conf` 之前，用户配置仍最高优先。mpv 0.40 的 `sub-border-style` 合法值为 `outline-and-shadow|opaque-box|background-box`（没有 `background`）。不显式设置 `sub-ass-override`（沿用默认 scale，ASS 样式不被强制覆盖）。
+- 快捷键由 `src/player/keymap.ts` 统一，主窗口与控制条共用：Space 播放/暂停；←/→ 10 秒、Shift+←/→ 30 秒；↑/↓ 音量 ±5；M 静音；F/F11 全屏；Esc 返回或先关菜单/帮助；A 循环音轨；L 循环字幕（含关闭）；PgUp/PgDn 上/下一章；[ ] 倍速 ±0.25；Alt+A / Alt+Shift+A 音频延迟 ±0.1 秒；Alt+S / Alt+Shift+S 字幕延迟 ±0.1 秒；F1 / ? 打开快捷键帮助。输入框、菜单或按钮聚焦时忽略非 Esc；帮助打开时其它键不响应。操作反馈用 OSD（2 秒），OSD 与帮助渲染在控制条容器之外，控制条淡出后仍可见；帮助面板打开时通过 `overlay_set_expanded` + extra rect 暴露全窗口命中区域。
+- 倍速 0.5–3×（0.25 步进）只在本会话生效，进入下一集继承、应用重启回到 1×；字幕延迟与音频延迟范围为 ±10 秒（菜单按 ±0.1 秒调整），切换条目时归零。片尾提示基于媒体源章节的 `CreditsStart`：进入片尾显示一次 OSD，控制条持续提示“已进入片尾”，当前为剧集且存在下一集时显示“下一集”按钮；不自动跳过，自动下一集仍只由“自动播放下一集”设置控制。
+- 窗口：启动即创建系统托盘（左键显示主窗口，菜单“显示主窗口 / 退出”）。设置中的“最小化到托盘”默认关闭；开启后关闭主窗口会改为隐藏到托盘，从托盘菜单退出。隐藏时控制条窗口 `suspend`，恢复显示时 `resume` 并重新对齐视频；置顶在启动与保存设置时应用。
 - 会话持久化在 Tauri `app_config_dir()` 下的 `session.json`。服务器地址会归一化：没有 scheme 时补 `http://`，并去掉尾部 `/`。Windows 上用当前用户 DPAPI 加密整个 JSON；非 Windows 构建为明文。收到 401 才清除会话；403 视为 token 有效但权限不足；启动 probe 遇 404 保留 session，只退出登录，避免代理路径或服务器变更误删凭据。
+- 本地设置位于同目录的 `settings.json`，保存时写 `version: 2`。读取按字段容错：单个字段失效只回退该字段默认值，不会整份丢弃；旧文件自动升级。字段包括画质档、自动下一集、跳过片头、每页条目数、视图模式、每个视图的查询与筛选、窗口置顶、最小化到托盘、首选音轨/字幕语言、字幕样式。设置页的“字幕样式”每项可单独勾选“自定义”，未勾选即用 mpv 默认；样式在下次创建会话时生效，样式或画质变化会重建会话（会中断当前播放）。
 - 仅同源播放 URL 会追加 Emby 的 `api_key`；外部直链保留原签名。不向 mpv 注入 header。API 请求不跨源跟随重定向，以免转发登录信息；使用反向代理时请直接填写最终服务器地址（包括正确的协议、端口和路径）。
 - 验证范围：
   - Windows CI（见下文）每次运行 `cargo test --workspace`、`tauri build --no-bundle`（`beforeBuildCommand` 会跑 `tsc -b` 和 `vite build`）。前端逻辑可在本地运行 `pnpm test`，界面可用 `pnpm dev:mock` 在浏览器里走查。
   - 2026-11-09 在 Windows 实机连真实 Emby 服务器走过一轮验收清单，发现 4 个问题：点视频不激活窗口、双击视频不切全屏、展开音轨/字幕菜单闪屏、控制条显示时窗口边角无法缩放。均已在 `5f2bebe` 修复并复测通过。
+  - 2026-12-30 本批本地验证：`pnpm build`、`pnpm test`（2 项）、`cargo test --workspace`（`emby-api` 15、根包 7、`emby-mpv` 6）和 `cargo check --target x86_64-pc-windows-gnu --tests` 均通过；Windows 实机尚未验证。前端交互另用无头 Chromium 在 controls preview 中走查了帮助、倍速菜单、字幕延迟、片尾提示与 OSD；`cargo fmt` 未安装，未运行格式化。
 
 ## 如何测试播放
 
@@ -53,6 +65,21 @@
 4. 启动后进入登录页，填写服务器地址（如 `https://<server>` 或 `<host>:<port>`；省略 scheme 时按 `http://` 处理）、用户名和密码，点击登录。登录成功后会话写入 `session.json`；若提示登录失效，需要重新登录。
 5. 在影库选择条目（也可从“继续观看”进入），打开详情页并点击播放。应用会向服务器请求直链，目前只请求 DirectPlay/DirectStream；需要转码的条目会提示无法直接播放。
 6. 观察视频是否出现在黑色视频区域，并检查播放/暂停、seek、音量、静音、音轨/字幕切换，以及控制条收起后能否找回。同时观察续播是否从上次位置开始，以及 Emby 服务端是否记录了进度（均待实测）。
+
+### 第一批完善（2026-12-30）的新增验收点
+
+本地构建与单测已通过；以下逐项待 Windows 实机确认。
+
+1. **播放协议与选源**：播放后检查 Emby 面板的播放方式（DirectPlay/DirectStream）与进度；暂停、seek、切轨、自然结束、离开播放页后记录正确。断网时退出播放，再联网登录，应补报旧位置；若其他设备之后已更新进度，不应被旧记录覆盖。
+2. **外挂字幕**：给一集放 sidecar `.srt`/`.ass`，播放页字幕菜单应出现带“外挂”标记的轨道并可切换；字幕延迟菜单/快捷键 ±0.1 秒生效；设置首选字幕语言后新条目自动选中；用 `mpv.conf` 覆盖设置中的字号/颜色（`mpv.conf` 应优先）。ASS 特效不被强制覆盖；图形字幕不出现重复或错乱。
+3. **字幕样式**：设置里开启字号/颜色/描边/背景/位置若干项，重新播放后生效；背景色开启时使用背景框；默认项不改变原有表现。
+4. **快捷键与 OSD**：在主窗口和控制条窗口各测一次 Space、←/→、Shift+←/→、↑/↓、M、F/F11、A、L、PgUp/PgDn、`[` `]`、Alt+A/Alt+Shift+A、Alt+S/Alt+Shift+S、F1/?；输入框/菜单聚焦时非 Esc 不触发；帮助打开时其它键不响应、Esc/? 关闭；OSD 在控制条淡出后仍可见。重点确认 WebView2 是否抢占 F11/Alt 组合键。
+5. **倍速**：菜单与控制条按钮设 0.5–3×，OSD 显示；进入下一集继承倍速；应用重启回到 1×。
+6. **片尾**：用带 `CreditsStart` 的剧集/影片，播到片尾应出现提示；剧集有下一集时点“下一集”生效；自动下一集仍只由设置控制；拖回片尾前会重置提示。
+7. **窗口**：设置里开关置顶并重启确认；开启“最小化到托盘”后，关闭主窗口不退出且托盘可恢复；托盘菜单“退出”应完成清理并退出；隐藏/恢复后视频与控制条位置正确；最小化到托盘时播放继续。
+8. **筛选**：媒体库“筛选”中按流派/年份/分级/标签多选（组内 OR、组间 AND），叠加未看/收藏、排序与类型；应用/清除全部/关闭后焦点恢复；刷新后该视图的筛选保持；无选项或接口失败时有可理解提示。
+9. **缓存与懒加载**：返回已访问的影库/详情先显示旧数据（30 秒内可接受），后台刷新失败保留旧内容并提示；离开播放页或改已看/收藏后相关条目刷新；首页向下滚动才加载后续行；同时请求不超过 6 个；滚动位置恢复仍可用。
+10. **设置升级**：用旧版 `settings.json` 启动，旧字段不丢、新字段用默认；手工改坏一个字段只回退该字段；保存后 `version` 为 2。
 
 若没有画面或播放失败：
 
@@ -79,7 +106,7 @@ vo=gpu-next
 profile=fast
 ```
 
-默认值是 `hwdec=auto-safe`、`profile=fast`（低开销缩放/关闭抖动，核显上明显省 GPU）、`audio-display=no`；渲染器用 mpv 自己的默认值。内置参数见 `crates/emby-mpv/src/options.rs` 的 `base_options`；同名参数以 mpv.conf 为准，比如想要更好的缩放效果可以写 `scale=lanczos`、`dither=fruit`。写错的语法会在启动日志里列出行号，不会影响播放。
+默认值是 `hwdec=auto-safe`、`profile=fast`（低开销缩放/关闭抖动，核显上明显省 GPU）、`audio-display=no`；渲染器用 mpv 自己的默认值。内置参数见 `crates/emby-mpv/src/options.rs` 的 `base_options`；同名参数以 mpv.conf 为准，比如想要更好的缩放效果可以写 `scale=lanczos`、`dither=fruit`。设置页的字幕样式与首选语言同样作为初始选项插在用户 mpv.conf 之前；如果 `mpv.conf` 里也写了同名参数，以 `mpv.conf` 为准。写错的语法会在启动日志里列出行号，不会影响播放。
 
 ## 本地开发命令
 
@@ -129,6 +156,13 @@ gh workflow run emby-desktop-windows.yml --ref "$(git branch --show-current)"
 
 ## 待验证与未决事项
 
+- 2026-12-30 批次全部待 Windows 实机验收：播放协议与选源/补报、外挂字幕与样式、快捷键/OSD/帮助、倍速、片尾提示、多选筛选、缓存与懒加载、托盘/置顶，逐项见“第一批完善（2026-12-30）的新增验收点”。
+- 托盘与窗口：关闭到托盘/从托盘恢复/托盘退出、置顶、隐藏到托盘时播放继续、恢复后视频与控制条位置，以及托盘退出时的退出时序（mpv 应在父窗口销毁前完成清理）。
+- F11、Alt+A、Alt+S 是否被 WebView2 或系统抢占；外挂字幕用真实 Emby 带 `api_key` 的 URL 做 `sub-add`；字幕样式在真实 mpv 上的渲染（ASS/SSA 不被强制覆盖、SRT 与图形字幕分别验证）；图形字幕不经转码时的表现。
+- 片尾 `CreditsStart` 的覆盖情况：Emby 未提供该标记时只按章节处理/不显示；没有下一集的电影不应出现“下一集”。
+- 弱网/断网下 `emby.pendingPlaybackReports` 的重放时序与 `LastPlayedDate` 比对，以及与其他设备更新进度的先后关系。
+- 缓存作用域与失效：切换账号/服务器、修改已看/收藏、播放结束后的刷新；首页懒加载在真实网络下的请求节奏；筛选端点经反向代理子路径时的表现（单个端点 404/405/501 时其它组仍正常）。
+- 需要转码的条目、多音轨转码与 HLS 仍不支持（转码 HLS 不在本批范围）。
 - Windows 实机验证多显示器与不同 DPI 缩放、最小化/还原、控制条隐藏时的点击穿透，以及这些情况下控制条的位置与找回。2026-11-09 已确认：视频嵌入与播放、点击视频激活窗口、双击切换全屏、控制条显示时的边角缩放、音轨/字幕菜单展开不闪屏。2026-11-10 起控制条窗口固定为展开高度，菜单收起改用窗口区域（SetWindowRgn）裁剪，不再缩放窗口；选择音轨/字幕后不闪、收起状态下点控制条上方的视频仍能激活窗口，这两点待实机确认。
 - 用真实 Emby 服务器验证登录、直链和图片加载，包括 https 与自签名证书场景；同时用真实 Emby 直链验证播放、seek、音轨/字幕切换，并确认硬解是否生效（`hwdec-current`）。
 - 验证 `emby_playback_target` 返回的 `startSeconds` 是否按上次进度续播。
