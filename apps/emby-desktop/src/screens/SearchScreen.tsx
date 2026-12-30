@@ -1,5 +1,6 @@
 import { useRef } from "react";
-import type { EmbyLibraryItem } from "../emby/useEmby";
+import { withUserData } from "../emby/useEmby";
+import type { EmbyLibraryItem, UserDataPatch } from "../emby/useEmby";
 import { itemEpisodeLabel } from "../emby/format";
 import { useSearch } from "../emby/useSearch";
 import { EmptyState, ErrorNotice, Icon, PageHeader } from "./shared";
@@ -17,6 +18,8 @@ interface SearchScreenProps {
   initialQuery?: string;
   /** Reports every keyword change so the shell can remember it. */
   onQueryChange?: (query: string) => void;
+  /** Session watched/favorite patches, applied to the results like every card. */
+  userData?: Record<string, UserDataPatch>;
 }
 
 const SKELETON_COUNT = 14;
@@ -44,6 +47,7 @@ export default function SearchScreen({
   onPlay,
   initialQuery = "",
   onQueryChange,
+  userData = {},
 }: SearchScreenProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const search = useSearch({ initialQuery, onQueryChange, refreshKey });
@@ -73,7 +77,7 @@ export default function SearchScreen({
             spellCheck={false}
             autoComplete="off"
           />
-          {search.pending && (
+          {(search.pending || search.revalidating) && (
             <span className="search-box__spinner spinner spinner--small" role="status" aria-label="正在搜索" />
           )}
           {trimmedQuery && (
@@ -109,6 +113,15 @@ export default function SearchScreen({
         </div>
       ) : (
         <section aria-label="搜索结果">
+          {search.error && (
+            <div className="page-message page-message--inline">
+              <ErrorNotice
+                message={`${search.error} 当前显示上次的结果。`}
+                onRetry={search.reload}
+                retryLabel="重新搜索"
+              />
+            </div>
+          )}
           <div className="results-head">
             <h2 className="results-head__title">搜索结果</h2>
             <span className="page-count">
@@ -137,7 +150,7 @@ export default function SearchScreen({
                 return (
                   <PosterCard
                     key={item.id}
-                    item={item}
+                    item={withUserData(item, userData[item.id])}
                     landscape={false}
                     onSelect={onOpen}
                     onPlay={onPlay}

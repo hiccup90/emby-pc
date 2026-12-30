@@ -23,6 +23,11 @@ export interface PlayerTrack {
   title: string;
   lang: string | null;
   selected: boolean;
+  /** Added from an Emby external subtitle URL (not embedded in the file). */
+  external?: boolean;
+  forced?: boolean;
+  /** Emby `MediaStream.Index` this track maps to, when known. */
+  embyIndex?: number | null;
 }
 
 export interface PlayerSnapshot {
@@ -32,6 +37,15 @@ export interface PlayerSnapshot {
   durationSeconds: number;
   volume: number;
   muted: boolean;
+  /** Current playback speed (mpv `speed`; 1 is normal). */
+  speed: number;
+  /** Selected audio track as an Emby stream index; null when unknown. */
+  audioStreamIndex: number | null;
+  /** Selected subtitle as an Emby stream index; -1 means off, null unknown. */
+  subtitleStreamIndex: number | null;
+  /** mpv `sub-delay` / `audio-delay` in seconds. */
+  subtitleDelay: number;
+  audioDelay: number;
   buffering: boolean;
   /** End of the buffered range in seconds (mpv `demuxer-cache-time`). */
   bufferedSeconds: number;
@@ -95,6 +109,8 @@ export interface PlaybackMeta {
   chapters?: PlaybackChapter[];
   /** Intro segment from Emby markers; absent when the item has none. */
   intro?: PlaybackIntro;
+  /** Emby `CreditsStart` marker of the current item, when the server sent one. */
+  creditsStartSeconds?: number | null;
   /**
    * True only in button mode. Auto mode still carries `intro` (the player
    * uses it to seek) but the controls must not render a second skip button.
@@ -122,4 +138,17 @@ export interface PlaybackMeta {
 export interface OpenRequest {
   url: string;
   startSeconds?: number | null;
+  /** External subtitles (`isExternal && url`) to add via `sub-add`. */
+  subtitles?: ExternalSubtitle[];
+  /** Session playback speed; absent means normal speed. */
+  speed?: number | null;
+}
+
+/** One external subtitle handed to `player_open` (`sub-add`). */
+export interface ExternalSubtitle {
+  url: string;
+  title: string | null;
+  lang: string | null;
+  /** Emby `MediaStream.Index`; used to report the selected subtitle back. */
+  embyIndex: number;
 }

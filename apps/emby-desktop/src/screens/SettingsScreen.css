@@ -239,6 +239,112 @@
   background: var(--menu);
 }
 
+/* Subtitle style: an "override" checkbox plus a compact native control. */
+
+.settings-row__controls {
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.settings-override {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.settings-override input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: inherit;
+}
+
+.settings-override input[type="checkbox"]:disabled {
+  cursor: default;
+}
+
+.settings-range {
+  width: 140px;
+  height: 20px;
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.settings-range:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.settings-range__value {
+  min-width: 34px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.settings-range__value--default {
+  color: var(--text-3);
+}
+
+.settings-color {
+  width: 42px;
+  height: 30px;
+  flex: 0 0 auto;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+}
+
+.settings-color:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.settings-color::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.settings-color::-webkit-color-swatch {
+  border: 0;
+  border-radius: 3px;
+}
+
+.settings-color__value {
+  min-width: 62px;
+  color: var(--text-2);
+  font-family: ui-monospace, "Cascadia Mono", "Consolas", "Courier New", monospace;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+
+.settings-color__value--default {
+  color: var(--text-3);
+  font-family: inherit;
+  letter-spacing: 0;
+}
+
+.settings-subtitle__reset {
+  flex: 0 0 auto;
+  min-height: 32px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
 @media (max-width: 640px) {
   .settings-row {
     align-items: flex-start;

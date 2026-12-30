@@ -9,6 +9,15 @@ export type VideoQuality = "default" | "low";
 /** Card shape for one library; matches the Rust `LibraryViewMode` enum. */
 export type LibraryViewMode = "poster" | "thumbnail";
 
+/** Subtitle appearance; `null` leaves mpv's value (and `mpv.conf`) alone. */
+export interface SubtitleStyle {
+  fontSize: number | null;
+  color: string | null;
+  borderSize: number | null;
+  backgroundColor: string | null;
+  position: number | null;
+}
+
 /** Persisted application settings, shared with the Rust `settings_*` commands. */
 export interface AppSettings {
   videoQuality: VideoQuality;
@@ -25,6 +34,15 @@ export interface AppSettings {
    * movie/TV libraries; an explicit list (even empty) is the user's choice.
    */
   homeViewIds: string[] | null;
+  /** Keep the main window above other windows. */
+  alwaysOnTop: boolean;
+  /** Closing the main window hides it to the tray instead of quitting. */
+  minimizeToTray: boolean;
+  /** Comma-separated ISO language codes; empty follows the media default. */
+  preferredAudioLanguage: string;
+  /** Comma-separated codes; empty follows the media default, `off` disables. */
+  preferredSubtitleLanguage: string;
+  subtitleStyle: SubtitleStyle;
 }
 
 /**
@@ -39,11 +57,27 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   libraryViewModes: {},
   libraryQueries: {},
   homeViewIds: null,
+  alwaysOnTop: false,
+  minimizeToTray: false,
+  preferredAudioLanguage: "",
+  preferredSubtitleLanguage: "",
+  subtitleStyle: {
+    fontSize: null,
+    color: null,
+    borderSize: null,
+    backgroundColor: null,
+    position: null,
+  },
 };
 
 /** Reads the persisted settings; browser previews fall back to defaults. */
 export async function getSettings(): Promise<AppSettings> {
-  if (!hasTauriRuntime()) return { ...DEFAULT_APP_SETTINGS };
+  if (!hasTauriRuntime()) {
+    return {
+      ...DEFAULT_APP_SETTINGS,
+      subtitleStyle: { ...DEFAULT_APP_SETTINGS.subtitleStyle },
+    };
+  }
   return invoke<AppSettings>("settings_get");
 }
 

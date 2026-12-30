@@ -20,9 +20,10 @@ use std::time::Duration;
 
 use emby_api::{
     ApiError, ApiErrorKind, EmbyApplyRemoteSearchRequest, EmbyClient, EmbyImageRequest, EmbyItem,
-    EmbyItemsPage, EmbyItemsRequest, EmbyLoginRequest, EmbyPlaybackRequest, EmbyPlaybackTarget,
-    EmbyRemoteSearchRequest, EmbyReportRequest, EmbyResumeRequest, EmbySession, EmbyView,
-    SessionStore, StoredSession, SESSION_VERSION,
+    EmbyItemsPage, EmbyItemsRequest, EmbyLibraryFilters, EmbyLibraryFiltersRequest,
+    EmbyLoginRequest, EmbyPlaybackRequest, EmbyPlaybackTarget, EmbyRemoteSearchRequest,
+    EmbyReportRequest, EmbyResumeRequest, EmbySession, EmbyView, SessionStore, StoredSession,
+    SESSION_VERSION,
 };
 use serde::Serialize;
 use tauri::async_runtime::Mutex;
@@ -117,6 +118,7 @@ pub enum SessionReason {
     #[serde(rename = "none")]
     NoSession,
     TokenRejected,
+    NotFound,
     Unreachable,
     ServerError,
     StorageError,
@@ -403,8 +405,8 @@ impl EmbyService {
             ApiErrorKind::InvalidInput => SessionReason::InvalidRequest,
             ApiErrorKind::Storage => SessionReason::StorageError,
             ApiErrorKind::Network => SessionReason::Unreachable,
+            ApiErrorKind::NotFound => SessionReason::NotFound,
             ApiErrorKind::Forbidden
-            | ApiErrorKind::NotFound
             | ApiErrorKind::Server
             | ApiErrorKind::Decode
             | ApiErrorKind::NoPlayableSource => SessionReason::ServerError,
@@ -624,6 +626,21 @@ pub async fn emby_resume(
             with_image_urls(&client, &mut page.items);
             Ok(page)
         }
+        Err(err) => Err(state.fail(&session, err).await),
+    }
+}
+
+/// Filter dropdown values of one library scope. Each endpoint that the server
+/// does not implement yields an empty list; auth/network errors still fail.
+#[tauri::command]
+pub async fn emby_library_filters(
+    req: EmbyLibraryFiltersRequest,
+    state: State<'_, EmbyService>,
+) -> Result<EmbyLibraryFilters, EmbyCommandError> {
+    let session = state.require_session().await?;
+    let client = state.client(&session);
+    match client.library_filters(&session.user_id, &req).await {
+        Ok(filters) => Ok(filters),
         Err(err) => Err(state.fail(&session, err).await),
     }
 }

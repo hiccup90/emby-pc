@@ -4,6 +4,7 @@ import { describeEmbyError, embyItem, embyItems, embyLogin, embyLogout, embyPlay
 import type { EmbyCredentials } from "./client";
 import type {
   EmbyItem,
+  EmbyItemsRequest,
   EmbyPlaybackTarget,
   EmbySession,
   EmbySessionBoot,
@@ -13,6 +14,17 @@ import type {
 } from "./contract";
 import { decorateItem, decorateItems, personPhotoUrls, type DecoratedItem } from "./artwork";
 import { LIBRARY_MAX_ITEMS, LIBRARY_PAGE_SIZE, RESUME_LIMIT, includeItemTypesForView, pickDefaultView, viewSupportsTypeFilter } from "./library";
+import {
+  browseCacheScope,
+  cacheIsFresh,
+  cacheMarkStale,
+  cacheRead,
+  cacheWrite,
+  invalidateBrowseCache,
+  setBrowseCacheScope,
+  subscribeCacheInvalidation,
+} from "./useAsyncResource";
+import { scheduleRequest } from "./requestQueue";
 
 /** A raw item plus resolved poster/thumbnail/backdrop URLs. */
 export type EmbyLibraryItem = DecoratedItem<EmbyItem>;
@@ -64,6 +76,10 @@ export interface EmbyLibraryState {
   loadingMore: boolean;
   hasMore: boolean;
   error: string | null;
+  /** A background refresh of the loaded pages (SWR) is in flight. */
+  refreshing: boolean;
+  /** Why the last background refresh failed; the loaded pages stay visible. */
+  refreshError: string | null;
 }
 
 export interface EmbyLibraryController extends EmbyLibraryState {
@@ -106,23 +122,101 @@ export interface EmbyLibraryQuery {
   sortOrder: EmbySortOrder;
   /** Server-side `Filters=IsUnplayed`. */
   unplayedOnly: boolean;
+  /** Server-side `Filters=IsFavorite`. */
+  favoriteOnly: boolean;
   /** Only applied to genuinely mixed views (see `supportsTypeFilter`). */
   itemType: EmbyLibraryItemType;
+  /** Genre ids (`GenreIds`); values in one group are ORed, groups are ANDed. */
+  genres: string[];
+  /** Tag ids (`TagIds`). */
+  tags: string[];
+  /** Production years (`Years`). */
+  years: number[];
+  /** Official rating values (`OfficialRatings`). */
+  officialRatings: string[];
 }
 
 export const DEFAULT_LIBRARY_QUERY: EmbyLibraryQuery = {
   sortBy: "SortName",
   sortOrder: "Ascending",
   unplayedOnly: false,
+  favoriteOnly: false,
   itemType: "all",
+  genres: [],
+  tags: [],
+  years: [],
+  officialRatings: [],
 };
+
+/**
+ * Fill in defaults for a partial/older persisted query. Settings written by an
+ * older build do not have the filter arrays, and a persisted query must never
+ * make the toolbar read undefined.
+ */
+export function normalizeLibraryQuery(
+  query: Partial<EmbyLibraryQuery> | null | undefined,
+): EmbyLibraryQuery {
+  if (!query) {
+    return {
+      ...DEFAULT_LIBRARY_QUERY,
+      genres: [],
+      tags: [],
+      years: [],
+      officialRatings: [],
+    };
+  }
+  return {
+    sortBy: query.sortBy ?? DEFAULT_LIBRARY_QUERY.sortBy,
+    sortOrder: query.sortOrder ?? DEFAULT_LIBRARY_QUERY.sortOrder,
+    unplayedOnly: query.unplayedOnly === true,
+    favoriteOnly: query.favoriteOnly === true,
+    itemType: query.itemType ?? DEFAULT_LIBRARY_QUERY.itemType,
+    genres: Array.isArray(query.genres) ? [...query.genres] : [],
+    tags: Array.isArray(query.tags) ? [...query.tags] : [],
+    years: Array.isArray(query.years)
+      ? query.years.filter((year) => Number.isFinite(year))
+      : [],
+    officialRatings: Array.isArray(query.officialRatings) ? [...query.officialRatings] : [],
+  };
+}
 
 export function isDefaultLibraryQuery(query: EmbyLibraryQuery): boolean {
   return (
     query.sortBy === DEFAULT_LIBRARY_QUERY.sortBy &&
     query.sortOrder === DEFAULT_LIBRARY_QUERY.sortOrder &&
     query.unplayedOnly === DEFAULT_LIBRARY_QUERY.unplayedOnly &&
-    query.itemType === DEFAULT_LIBRARY_QUERY.itemType
+    query.favoriteOnly === DEFAULT_LIBRARY_QUERY.favoriteOnly &&
+    query.itemType === DEFAULT_LIBRARY_QUERY.itemType &&
+    query.genres.length === 0 &&
+    query.tags.length === 0 &&
+    query.years.length === 0 &&
+    query.officialRatings.length === 0
+  );
+}
+
+/** True when any filter (as opposed to the sort order) narrows the grid. */
+export function hasActiveLibraryFilters(query: EmbyLibraryQuery): boolean {
+  return (
+    query.unplayedOnly ||
+    query.favoriteOnly ||
+    query.itemType !== "all" ||
+    query.genres.length > 0 ||
+    query.tags.length > 0 ||
+    query.years.length > 0 ||
+    query.officialRatings.length > 0
+  );
+}
+
+/** Number shown on the toolbar's filter badge: one per active condition. */
+export function countActiveLibraryFilters(query: EmbyLibraryQuery): number {
+  return (
+    (query.unplayedOnly ? 1 : 0) +
+    (query.favoriteOnly ? 1 : 0) +
+    (query.itemType !== "all" ? 1 : 0) +
+    query.genres.length +
+    query.tags.length +
+    query.years.length +
+    query.officialRatings.length
   );
 }
 
@@ -146,7 +240,7 @@ export interface EmbyLibraryOptions {
  * libraries) is NOT mixed: those views have a known content type of their own.
  */
 /** `IncludeItemTypes` for one page request, honouring the mixed-view filter. */
-function includeItemTypesForQuery(
+export function includeItemTypesForQuery(
   view: EmbyView,
   itemType: EmbyLibraryItemType,
 ): string | undefined {
@@ -154,6 +248,49 @@ function includeItemTypesForQuery(
   // "All" always means "whatever the view holds": a mixed library may contain
   // more than movies and series, and fixed-type views ignore the filter.
   return includeItemTypesForView(view);
+}
+
+/** Parameters derived from the toolbar query for one `emby_items` request. */
+export type EmbyLibraryRequestParams = Pick<
+  EmbyItemsRequest,
+  | "includeItemTypes"
+  | "filters"
+  | "genreIds"
+  | "tagIds"
+  | "years"
+  | "officialRatings"
+  | "enableTotalRecordCount"
+>;
+
+/**
+ * Map the toolbar query to Emby's item query.
+ *
+ * Emby ORs values within one group and ANDs the groups. `Filters` stays a
+ * comma-separated list (IsUnplayed, IsFavorite); the id groups are sent as
+ * comma-separated strings and the Rust layer turns official ratings into the
+ * `|`-joined form Emby's own web client sends.
+ */
+export function libraryRequestParams(
+  query: EmbyLibraryQuery,
+  view: EmbyView,
+  enableTotalRecordCount: boolean,
+): EmbyLibraryRequestParams {
+  const includeItemTypes = includeItemTypesForQuery(view, query.itemType);
+  const filters = [
+    query.unplayedOnly ? "IsUnplayed" : null,
+    query.favoriteOnly ? "IsFavorite" : null,
+  ].filter((value): value is string => value !== null);
+  return {
+    ...(includeItemTypes ? { includeItemTypes } : {}),
+    ...(filters.length > 0 ? { filters: filters.join(",") } : {}),
+    ...(query.genres.length > 0 ? { genreIds: query.genres.join(",") } : {}),
+    ...(query.tags.length > 0 ? { tagIds: query.tags.join(",") } : {}),
+    ...(query.years.length > 0 ? { years: query.years.join(",") } : {}),
+    ...(query.officialRatings.length > 0
+      ? { officialRatings: query.officialRatings.join(",") }
+      : {}),
+    enableTotalRecordCount,
+  };
 }
 
 function normalizePageSize(value: number | undefined): number {
@@ -164,17 +301,56 @@ function normalizePageSize(value: number | undefined): number {
 
 /** Stable string for one query + page size; used as the cache key prefix. */
 function libraryQuerySignature(query: EmbyLibraryQuery, pageSize: number): string {
-  return [
+  // Arrays are compared as sets: the order the user clicked them never changes
+  // which results the server returns.
+  return JSON.stringify([
     query.sortBy,
     query.sortOrder,
-    query.unplayedOnly ? "unplayed" : "all",
+    query.unplayedOnly,
+    query.favoriteOnly,
     query.itemType,
+    [...query.genres].sort(),
+    [...query.tags].sort(),
+    [...query.years].sort((a, b) => a - b),
+    [...query.officialRatings].sort(),
     pageSize,
-  ].join("|");
+  ]);
 }
 
 function cacheKeyFor(viewId: string, signature: string): string {
   return `${viewId}::${signature}`;
+}
+
+/** How long a cached library page / detail is served without revalidating. */
+const BROWSE_CACHE_MAX_AGE_MS = 30_000;
+
+interface LibrarySnapshot {
+  items: EmbyLibraryItem[];
+  total: number;
+}
+
+function librarySnapshotKey(viewId: string, signature: string): string {
+  return `lib:${viewId}:${signature}`;
+}
+
+/** Cache keys whose content can change when played/favorite changes. */
+function isUserStateCacheKey(key: string): boolean {
+  return (
+    key.startsWith("detail:") ||
+    key.startsWith("lib:") ||
+    key.startsWith("home:") ||
+    key.startsWith("search:")
+  );
+}
+
+/**
+ * Mark everything that depends on watched/favorite/progress state stale.
+ * Used when leaving playback and after a played/favorite change elsewhere:
+ * mounted cached hooks and the library grid revalidate, while every screen
+ * still paints the stale copy it already had.
+ */
+export function invalidateUserStateCaches(): void {
+  invalidateBrowseCache(isUserStateCacheKey);
 }
 
 /** Single boot/session state machine shared by the shell and the login page. */
@@ -215,7 +391,10 @@ export interface EmbyDetailState {
   item: EmbyLibraryItem | null;
   /** Cast/crew photo URLs by person id; filled after the item has loaded. */
   photos: Record<string, string>;
+  /** No item to show yet and the first read is in flight. */
   loading: boolean;
+  /** The item is on screen and a background refresh is in flight. */
+  refreshing: boolean;
   error: string | null;
   reload: () => void;
 }
@@ -238,8 +417,23 @@ interface ViewCache {
   items: EmbyLibraryItem[];
   total: number;
   status: EmbyLoadStatus;
+  /** Blocking/append error; a failed background refresh uses `refreshError`. */
   error: string | null;
+  refreshError: string | null;
   loadingMore: boolean;
+  refreshing: boolean;
+}
+
+function readyCache(items: EmbyLibraryItem[], total: number): ViewCache {
+  return {
+    items,
+    total,
+    status: "ready",
+    error: null,
+    refreshError: null,
+    loadingMore: false,
+    refreshing: false,
+  };
 }
 
 interface LibraryStore {
@@ -304,9 +498,13 @@ export function useEmbySession(): EmbySessionController {
 
   const applyBootResult = useCallback((result: EmbySessionBoot) => {
     if (result.status === "signedIn" && result.session) {
+      // Cache entries are namespaced by server+user; switching the signed-in
+      // account drops the previous user's entries before any hook reads them.
+      setBrowseCacheScope(`${result.session.serverUrl}|${result.session.userId}`);
       setState({ status: "signedIn", session: result.session });
       return;
     }
+    setBrowseCacheScope("signed-out");
     setState(signedOut(result.reason, result.lastServer ?? null, result.lastUserName ?? null));
   }, []);
 
@@ -326,6 +524,7 @@ export function useEmbySession(): EmbySessionController {
       })
       .catch((reason: unknown) => {
         if (cancelled) return;
+        setBrowseCacheScope("signed-out");
         setState(signedOut(sessionReasonFromError(reason), null, null));
       });
     return () => {
@@ -343,6 +542,7 @@ export function useEmbySession(): EmbySessionController {
       if (disposed) return;
       const current = stateRef.current;
       const session = current.status === "signedIn" ? current.session : null;
+      setBrowseCacheScope("signed-out");
       setState({
         status: "signedOut",
         reason: event.reason,
@@ -381,6 +581,7 @@ export function useEmbySession(): EmbySessionController {
     try {
       applyBootResult(await embySessionBoot(true));
     } catch (reason) {
+      setBrowseCacheScope("signed-out");
       setState({
         status: "signedOut",
         reason: sessionReasonFromError(reason),
@@ -405,6 +606,7 @@ export function useEmbySession(): EmbySessionController {
       setLoginPending(true);
       try {
         const next = await embyLogin(credentials);
+        setBrowseCacheScope(`${next.serverUrl}|${next.userId}`);
         setState({ status: "signedIn", session: next });
         return true;
       } catch (reason) {
@@ -428,9 +630,11 @@ export function useEmbySession(): EmbySessionController {
     const session = previous.status === "signedIn" ? previous.session : null;
     try {
       if (hasTauriRuntime()) await embyLogout();
+      setBrowseCacheScope("signed-out");
       setState(signedOut("none", session?.serverUrl ?? null, session?.userName ?? null));
       setLoginError(null);
     } catch (reason) {
+      setBrowseCacheScope("signed-out");
       setState(signedOut(sessionReasonFromError(reason), session?.serverUrl ?? null, session?.userName ?? null));
       setLoginError("未能确认本地登录凭据已删除，重启后可能自动登录。请检查文件权限后重试。");
     } finally {
@@ -490,104 +694,207 @@ export function useEmbyLibrary(
     [],
   );
 
+  /**
+   * Load one range of the current query.
+   *
+   * `replace` fetches a fresh first page (boot, forced reload), `append` adds
+   * the next page and `revalidate` refreshes the already loaded range in place
+   * (SWR and user-state invalidation) so the grid keeps its items and scroll.
+   * A non-forced `replace` first paints the cached snapshot and only refreshes
+   * it when stale.
+   */
   const fetchViewPage = useCallback(
     async (
       view: EmbyView,
-      mode: "replace" | "append",
+      mode: "replace" | "append" | "revalidate",
       queryOverride?: EmbyLibraryQuery,
       pageSizeOverride?: number,
+      force = false,
     ) => {
       const { query: currentQuery, pageSize: currentPageSize } = queryRef.current;
       const activeQuery = queryOverride ?? currentQuery;
       const activePageSize = pageSizeOverride ?? currentPageSize;
-      const key = cacheKeyFor(view.id, libraryQuerySignature(activeQuery, activePageSize));
+      const signature = libraryQuerySignature(activeQuery, activePageSize);
+      const key = cacheKeyFor(view.id, signature);
+      const snapshotKey = librarySnapshotKey(view.id, signature);
+      const scope = browseCacheScope();
       const generation = generationRef.current;
       const requestKey = `${generation}:${key}`;
       if (requestsRef.current.has(requestKey)) return;
 
       const existing = storeRef.current.cache[key];
-      const startIndex = mode === "append" ? existing?.items.length ?? 0 : 0;
-      if (mode === "append") {
-        if (!existing || existing.status !== "ready" || existing.loadingMore) return;
-        if (startIndex >= Math.min(existing.total, LIBRARY_MAX_ITEMS)) return;
+      let effectiveMode = mode;
+      let baseItems = existing?.items ?? [];
+      let baseTotal = existing?.total ?? 0;
+
+      if (mode === "replace" && !force) {
+        // Re-entering a view or re-applying a query: show the pages this
+        // session already loaded, and refresh them in the background only
+        // when they are stale.
+        const snapshot = cacheRead<LibrarySnapshot>(snapshotKey);
+        if (snapshot) {
+          baseItems = snapshot.data.items;
+          baseTotal = snapshot.data.total;
+          updateStore((current) => ({
+            ...current,
+            cache: { ...current.cache, [key]: readyCache(baseItems, baseTotal) },
+          }));
+          if (cacheIsFresh(snapshot, BROWSE_CACHE_MAX_AGE_MS)) return;
+          effectiveMode = "revalidate";
+        } else if (existing?.status === "ready" && existing.items.length > 0) {
+          baseItems = existing.items;
+          baseTotal = existing.total;
+          effectiveMode = "revalidate";
+        }
+      }
+
+      const startIndex = effectiveMode === "append" ? existing?.items.length ?? 0 : 0;
+      if (effectiveMode === "append") {
+        if (!existing || existing.status !== "ready" || existing.loadingMore || existing.refreshing) return;
+        baseItems = existing.items;
+        baseTotal = existing.total;
+        if (startIndex >= Math.min(baseTotal, LIBRARY_MAX_ITEMS)) return;
+      } else if (effectiveMode === "revalidate" && existing?.loadingMore) {
+        return;
       }
 
       requestsRef.current.add(requestKey);
       updateStore((current) => {
         const previous = current.cache[key];
+        if (effectiveMode === "append") {
+          return {
+            ...current,
+            cache: {
+              ...current.cache,
+              [key]: {
+                items: previous?.items ?? [],
+                total: previous?.total ?? 0,
+                status: "ready",
+                error: null,
+                refreshError: null,
+                loadingMore: true,
+                refreshing: false,
+              },
+            },
+          };
+        }
+        if (effectiveMode === "revalidate") {
+          return {
+            ...current,
+            cache: {
+              ...current.cache,
+              [key]: {
+                items: previous?.items ?? [],
+                total: previous?.total ?? 0,
+                status: "ready",
+                error: null,
+                refreshError: null,
+                loadingMore: false,
+                refreshing: true,
+              },
+            },
+          };
+        }
+        // Forced first page: keep the pages on screen while the new copy loads.
         return {
           ...current,
           cache: {
             ...current.cache,
             [key]: {
-              items: mode === "replace" ? [] : previous?.items ?? [],
+              items: previous?.items ?? [],
               total: previous?.total ?? 0,
-              status: mode === "replace" ? "loading" : "ready",
+              status: "loading",
               error: null,
-              loadingMore: mode === "append",
+              refreshError: null,
+              loadingMore: false,
+              refreshing: false,
             },
           },
         };
       });
 
       try {
-        const includeItemTypes = includeItemTypesForQuery(view, activeQuery.itemType);
-        const page = await embyItems({
-          parentId: view.id,
-          recursive: true,
-          sortBy: activeQuery.sortBy,
-          sortOrder: activeQuery.sortOrder,
-          limit: activePageSize,
-          startIndex,
-          ...(includeItemTypes ? { includeItemTypes } : {}),
-          ...(activeQuery.unplayedOnly ? { filters: "IsUnplayed" } : {}),
-        });
+        // Revalidate asks for everything already loaded in one request, so a
+        // filtered list stays consistent (items that no longer match really
+        // disappear) while the loaded pages are kept.
+        const limit =
+          effectiveMode === "revalidate"
+            ? Math.min(LIBRARY_MAX_ITEMS, Math.max(activePageSize, baseItems.length))
+            : activePageSize;
+        const page = await scheduleRequest(() =>
+          embyItems({
+            parentId: view.id,
+            recursive: true,
+            sortBy: activeQuery.sortBy,
+            sortOrder: activeQuery.sortOrder,
+            limit,
+            startIndex,
+            ...libraryRequestParams(activeQuery, view, true),
+          }),
+        );
         // The thumbnail view needs both sources Emby's own client uses:
         // Thumb first, then the 16:9 Backdrop. Never crop the poster.
         const decorated = decorateItems(page.items);
-        if (generation !== generationRef.current) return;
+        if (generation !== generationRef.current || scope !== browseCacheScope()) return;
 
-        updateStore((current) => {
-          const previous = current.cache[key];
-          const base = mode === "append" ? previous?.items ?? [] : [];
-          const seen = new Set(base.map((item) => item.id));
-          const merged = [...base];
+        let items = decorated;
+        let total = page.totalRecordCount;
+        if (effectiveMode === "append") {
+          const seen = new Set(baseItems.map((item) => item.id));
+          const merged = [...baseItems];
           for (const item of decorated) {
             if (seen.has(item.id)) continue;
             seen.add(item.id);
             merged.push(item);
           }
-          const stalled = mode === "append" && merged.length === base.length;
-          return {
-            ...current,
-            cache: {
-              ...current.cache,
-              [key]: {
-                items: merged,
-                total: stalled ? merged.length : page.totalRecordCount,
-                status: "ready",
-                error: null,
-                loadingMore: false,
-              },
-            },
-          };
-        });
+          const stalled = merged.length === baseItems.length;
+          items = merged;
+          total = stalled ? merged.length : page.totalRecordCount;
+        }
+        cacheWrite(scope, snapshotKey, { items, total });
+        updateStore((current) => ({
+          ...current,
+          cache: { ...current.cache, [key]: readyCache(items, total) },
+        }));
       } catch (reason) {
-        if (generation !== generationRef.current) return;
+        if (generation !== generationRef.current || scope !== browseCacheScope()) return;
         const message = describeEmbyError(reason, "无法加载媒体库内容。");
+        cacheMarkStale(scope, snapshotKey);
         updateStore((current) => {
           const previous = current.cache[key];
-          if (mode === "append") {
+          const kept = previous?.items ?? [];
+          if (effectiveMode === "append") {
             return {
               ...current,
               cache: {
                 ...current.cache,
                 [key]: {
-                  items: previous?.items ?? [],
+                  items: kept,
                   total: previous?.total ?? 0,
                   status: "ready",
                   error: message,
+                  refreshError: previous?.refreshError ?? null,
                   loadingMore: false,
+                  refreshing: false,
+                },
+              },
+            };
+          }
+          if (kept.length > 0) {
+            // Keep the loaded pages on screen; the notice below the grid offers
+            // the retry instead of replacing the page.
+            return {
+              ...current,
+              cache: {
+                ...current.cache,
+                [key]: {
+                  items: kept,
+                  total: previous?.total ?? 0,
+                  status: "ready",
+                  error: null,
+                  refreshError: message,
+                  loadingMore: false,
+                  refreshing: false,
                 },
               },
             };
@@ -601,7 +908,9 @@ export function useEmbyLibrary(
                 total: 0,
                 status: "error",
                 error: message,
+                refreshError: null,
                 loadingMore: false,
+                refreshing: false,
               },
             },
           };
@@ -637,8 +946,8 @@ export function useEmbyLibrary(
     const load = async () => {
       try {
         const [viewsResult, resumeResult] = await Promise.allSettled([
-          withTimeout(embyViews()),
-          withTimeout(embyResume({ limit: RESUME_LIMIT })),
+          withTimeout(scheduleRequest(() => embyViews())),
+          withTimeout(scheduleRequest(() => embyResume({ limit: RESUME_LIMIT }))),
         ]);
         if (generation !== generationRef.current) return;
         if (viewsResult.status === "rejected") throw viewsResult.reason;
@@ -662,9 +971,10 @@ export function useEmbyLibrary(
         if (restoredQuery) {
           // Resolve the saved query before the first page request. Applying it
           // after boot used to fetch page 0 twice (defaults, then saved).
-          queryRef.current = { query: restoredQuery, pageSize };
-          querySignatureRef.current = libraryQuerySignature(restoredQuery, pageSize);
-          onRestoredQueryRef.current?.(restoredQuery);
+          const restored = normalizeLibraryQuery(restoredQuery);
+          queryRef.current = { query: restored, pageSize };
+          querySignatureRef.current = libraryQuerySignature(restored, pageSize);
+          onRestoredQueryRef.current?.(restored);
         }
         updateStore((current) => ({
           ...current,
@@ -716,16 +1026,25 @@ export function useEmbyLibrary(
     }
     requestsRef.current.clear();
     generationRef.current += 1;
+    // Paint the snapshot for the new query at once when this session has one;
+    // `fetchViewPage` only refreshes it when it is stale.
+    const snapshot = cacheRead<LibrarySnapshot>(
+      librarySnapshotKey(view.id, querySignature),
+    );
     updateStore((state) => ({
       ...state,
       cache: {
-        [cacheKeyFor(view.id, querySignature)]: {
-          items: [],
-          total: 0,
-          status: "loading",
-          error: null,
-          loadingMore: false,
-        },
+        [cacheKeyFor(view.id, querySignature)]: snapshot
+          ? readyCache(snapshot.data.items, snapshot.data.total)
+          : {
+              items: [],
+              total: 0,
+              status: "loading",
+              error: null,
+              refreshError: null,
+              loadingMore: false,
+              refreshing: false,
+            },
       },
       queryKey: querySignature,
     }));
@@ -746,21 +1065,20 @@ export function useEmbyLibrary(
         queryRef.current = { query: activeQuery, pageSize: activePageSize };
         querySignatureRef.current = signature;
       }
-      const key = cacheKeyFor(viewId, signature);
       updateStore((state) => ({
         ...state,
         viewId,
         ...(nextQuery ? { queryKey: signature } : {}),
       }));
-      const cache = current.cache[key];
-      if (!cache || cache.status === "error") {
-        void fetchViewPage(
-          view,
-          "replace",
-          nextQuery ? activeQuery : undefined,
-          nextQuery ? activePageSize : undefined,
-        );
-      }
+      // `fetchViewPage` paints the cached snapshot immediately and only
+      // revalidates when it is stale, so re-entering a view keeps its loaded
+      // pages on screen instead of refetching from scratch.
+      void fetchViewPage(
+        view,
+        "replace",
+        nextQuery ? activeQuery : undefined,
+        nextQuery ? activePageSize : undefined,
+      );
     },
     [fetchViewPage, pageSize, updateStore],
   );
@@ -771,7 +1089,9 @@ export function useEmbyLibrary(
     const cache = current.viewId
       ? current.cache[cacheKeyFor(current.viewId, querySignatureRef.current)]
       : undefined;
-    if (!view || !cache || cache.status !== "ready" || cache.loadingMore) return;
+    if (!view || !cache || cache.status !== "ready" || cache.loadingMore || cache.refreshing) {
+      return;
+    }
     // A failed append keeps the loaded pages and is retried by appending, not
     // by `reload` (which would discard them). Blocking errors have no items
     // and are handled by the page-level reload instead.
@@ -792,7 +1112,9 @@ export function useEmbyLibrary(
     const currentView = current.views.find(
       (candidate) => candidate.id === current.viewId,
     );
-    if (currentView) void fetchViewPage(currentView, "replace");
+    // A user-initiated reload always goes to the server; the grid keeps its
+    // current pages while the new copy loads.
+    if (currentView) void fetchViewPage(currentView, "replace", undefined, undefined, true);
   }, [fetchViewPage]);
 
   // A failed continue-watching request is retried through the boot effect, so
@@ -808,7 +1130,7 @@ export function useEmbyLibrary(
 
     void (async () => {
       try {
-        const page = await embyResume({ limit: RESUME_LIMIT });
+        const page = await scheduleRequest(() => embyResume({ limit: RESUME_LIMIT }));
         if (generation !== generationRef.current || requestId !== resumeRequestRef.current) {
           return;
         }
@@ -851,9 +1173,34 @@ export function useEmbyLibrary(
           [itemId]: { ...(current.userData[itemId] ?? {}), ...patch },
         },
       }));
+      // The screens already paint the patch from the shared map; everything
+      // cached under the old played/favorite state (detail, rows, pages,
+      // search hits) is stale now and refreshes in the background.
+      invalidateBrowseCache(isUserStateCacheKey);
     },
     [updateStore],
   );
+  // A mounted library grid re-reads its current query when one of those
+  // user-state caches is invalidated (e.g. after toggling watched/favorite in
+  // a card context menu), so a filtered list drops/keeps items correctly.
+  useEffect(() => {
+    if (!enabled || !session || !desktop) return undefined;
+    return subscribeCacheInvalidation(
+      (key) => key.startsWith("lib:"),
+      () => {
+        const current = storeRef.current;
+        if (current.viewsStatus !== "ready") return;
+        const currentView = current.views.find(
+          (candidate) => candidate.id === current.viewId,
+        );
+        if (!currentView) return;
+        const currentCache =
+          current.cache[cacheKeyFor(currentView.id, querySignatureRef.current)];
+        if (!currentCache || currentCache.status !== "ready") return;
+        void fetchViewPage(currentView, "revalidate");
+      },
+    );
+  }, [desktop, enabled, fetchViewPage, session]);
 
   return {
     status,
@@ -866,10 +1213,13 @@ export function useEmbyLibrary(
     userData,
     totalItems: cache?.total ?? 0,
     loadingMore: cache?.loadingMore ?? false,
+    refreshing: cache?.refreshing ?? false,
+    refreshError: cache?.refreshError ?? null,
     hasMore: Boolean(
       cache &&
         cache.status === "ready" &&
         cache.error === null &&
+        !cache.refreshing &&
         cache.items.length < cache.total &&
         cache.items.length < LIBRARY_MAX_ITEMS,
     ),
@@ -895,49 +1245,108 @@ export function useEmbyDetail(
   const [item, setItem] = useState<EmbyLibraryItem | null>(seed);
   const [photos, setPhotos] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
-  const seededItemRef = useRef<string | null>(null);
+  const [invalidateToken, setInvalidateToken] = useState(0);
+  /** What the last effect run saw; tells a new item from a refresh of it. */
+  const seenRef = useRef<{
+    itemId: string;
+    reloadToken: number;
+    invalidateToken: number;
+  } | null>(null);
+  const itemRef = useRef(item);
+  itemRef.current = item;
+
+  // A watched/favorite change (or a player exit) marks this detail's cache
+  // stale; refresh what is already on screen.
+  useEffect(() => {
+    if (!enabled || !desktop) return undefined;
+    return subscribeCacheInvalidation(
+      (key) => key === `detail:${itemId}`,
+      () => setInvalidateToken((value) => value + 1),
+    );
+  }, [desktop, enabled, itemId]);
 
   useEffect(() => {
-    // A reload of the same item must keep the current title/cast/photos on
-    // screen while the request runs; only an item change resets the seed.
-    if (seededItemRef.current !== itemId) {
-      seededItemRef.current = itemId;
-      setItem(seed);
-      setPhotos({});
+    const key = `detail:${itemId}`;
+    const previous = seenRef.current;
+    const sameItem = previous?.itemId === itemId;
+    const forced =
+      sameItem &&
+      (previous?.reloadToken !== reloadToken ||
+        previous?.invalidateToken !== invalidateToken);
+    seenRef.current = { itemId, reloadToken, invalidateToken };
+
+    // Captured before the request: a response that lands after the account
+    // changed is neither cached nor painted.
+    const scope = browseCacheScope();
+    const cached = cacheRead<DetailCache>(key);
+    if (!sameItem) {
+      // Prefer the cached copy (it has cast, facts, photos the list item never
+      // carried) over the list seed; only an item change resets the page.
+      setItem(cached?.data.item ?? seed);
+      setPhotos(cached?.data.photos ?? {});
     }
     setError(null);
 
     if (!enabled || !itemId || !desktop) {
       setLoading(false);
+      setRefreshing(false);
       return;
     }
 
-    let disposed = false;
-    setLoading(true);
+    const fresh = cached !== null && cacheIsFresh(cached, BROWSE_CACHE_MAX_AGE_MS);
+    if (fresh && !forced) {
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
 
-    void embyItem(itemId)
+    // The item that will be painted for this key: an old item's state must not
+    // make a fresh page look "already loaded" while the new read is in flight.
+    const onScreenItem = sameItem ? itemRef.current : cached?.data.item ?? seed;
+    const hasOnScreenItem = onScreenItem !== null;
+    if (hasOnScreenItem) setRefreshing(true);
+    else setLoading(true);
+
+    let disposed = false;
+    void withTimeout(scheduleRequest(() => embyItem(itemId)))
       .then((next) => {
         if (disposed) return;
-        setItem(decorateItem(next));
+        if (scope !== browseCacheScope()) return;
+        const decorated = decorateItem(next);
+        const nextPhotos = personPhotoUrls(next.people);
+        cacheWrite(scope, key, { item: decorated, photos: nextPhotos });
+        setItem(decorated);
+        setPhotos(nextPhotos);
         setLoading(false);
-        setPhotos(personPhotoUrls(next.people));
+        setRefreshing(false);
+        setError(null);
       })
       .catch((reason: unknown) => {
         if (disposed) return;
         setError(describeEmbyError(reason, "无法加载条目详情。"));
         setLoading(false);
+        setRefreshing(false);
+        // A failed refresh must keep the loaded item readable so the next
+        // attempt goes to the server instead of trusting the old timestamp.
+        cacheMarkStale(scope, key);
       });
 
     return () => {
       disposed = true;
     };
-  }, [desktop, enabled, itemId, reloadToken, seed]);
+  }, [desktop, enabled, invalidateToken, itemId, reloadToken, seed]);
 
   const reload = useCallback(() => setReloadToken((value) => value + 1), []);
 
-  return { item, photos, loading, error, reload };
+  return { item, photos, loading, refreshing, error, reload };
+}
+
+interface DetailCache {
+  item: EmbyLibraryItem;
+  photos: Record<string, string>;
 }
 
 export interface EmbySimilarState {
@@ -953,7 +1362,7 @@ export function useEmbySimilar(itemId: string | null, enabled: boolean): EmbySim
     setItems([]);
     if (!itemId || !enabled || !desktop) return;
     let disposed = false;
-    void embySimilar(itemId, 12)
+    void scheduleRequest(() => embySimilar(itemId, 12))
       .then((page) => decorateItems(page.items))
       .then((decorated) => {
         if (!disposed) setItems(decorated);

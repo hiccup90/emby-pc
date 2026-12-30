@@ -3,7 +3,9 @@ import { emitTo, listen } from "@tauri-apps/api/event";
 import { Window as TauriWindow } from "@tauri-apps/api/window";
 import type { PlaybackMeta, PlayerSnapshot, PlayerStats } from "../player/contract";
 import type {
+  OverlayCommand,
   OverlayAction,
+  OverlayPanels,
   OverlayRequest,
   OverlayState,
   OverlayStateInput,
@@ -147,6 +149,33 @@ export async function onOverlayRequest(
   return listen<OverlayRequest>(REQUEST_EVENT, (event) => handler(event.payload));
 }
 
+// ---- overlay-owned panels and main-window UI commands -----------------------
+
+const PANELS_EVENT = "overlay-panels";
+const COMMAND_EVENT = "overlay-command";
+
+/** Overlay window: report which menu/help panel is open (main closes it on Esc). */
+export async function publishOverlayPanels(panels: OverlayPanels): Promise<void> {
+  await emitTo("main", PANELS_EVENT, panels);
+}
+
+export async function onOverlayPanels(
+  handler: (panels: OverlayPanels) => void,
+): Promise<() => void> {
+  return listen<OverlayPanels>(PANELS_EVENT, (event) => handler(event.payload));
+}
+
+/** Main window: ask the overlay to toggle help or close its open panel. */
+export async function sendOverlayCommand(command: OverlayCommand): Promise<void> {
+  await emitTo("controls", COMMAND_EVENT, command);
+}
+
+export async function onOverlayCommand(
+  handler: (command: OverlayCommand) => void,
+): Promise<() => void> {
+  return listen<OverlayCommand>(COMMAND_EVENT, (event) => handler(event.payload));
+}
+
 // ---- browser-only preview ----------------------------------------------------------
 
 /** `controls.html?preview=<state>` when opened with Vite, without Tauri. */
@@ -185,6 +214,11 @@ export function createPreviewSnapshot(
     durationSeconds: loading ? 0 : 44 * 60 + 12,
     volume: 72,
     muted: false,
+    speed: 1,
+    audioStreamIndex: 1,
+    subtitleStreamIndex: 1,
+    subtitleDelay: 0,
+    audioDelay: 0,
     buffering: state === "buffering",
     // Preview: the placeholder stream is "buffered" well past the playhead.
     bufferedSeconds: loading ? 0 : 21 * 60 + 47 + 90,
@@ -269,6 +303,8 @@ export function createPreviewMeta(): PlaybackMeta {
       { seconds: 1500, title: "第三幕" },
       { seconds: 2100, title: "结尾" },
     ],
+    // Preview: the last chapter ("结尾" at 35:00) starts the credits prompt.
+    creditsStartSeconds: 2000,
     // Preview-only segment: the real one comes from PlaybackInfo markers.
     intro: { startSeconds: 0, endSeconds: 95 },
     skipIntroButton: true,

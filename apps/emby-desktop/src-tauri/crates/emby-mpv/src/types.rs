@@ -49,6 +49,23 @@ pub struct PlayerSnapshot {
     /// 0..100 (matches mpv's default `volume` property range).
     pub volume: f64,
     pub muted: bool,
+    /// Current playback speed (mpv `speed`; 1.0 is normal).
+    #[cfg_attr(feature = "serde", serde(default = "speed_default"))]
+    pub speed: f64,
+    /// Selected audio track mapped to the Emby `MediaStream.Index`; `None` when
+    /// there is no selected audio track or the mapping is unknown.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub audio_stream_index: Option<i64>,
+    /// Selected subtitle track mapped to the Emby `MediaStream.Index`; `-1`
+    /// means subtitles are off, `None` means the mapping is unknown.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub subtitle_stream_index: Option<i64>,
+    /// mpv `sub-delay` in seconds.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub subtitle_delay: f64,
+    /// mpv `audio-delay` in seconds.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub audio_delay: f64,
     pub buffering: bool,
     /// End of the demuxer's buffered range, in seconds from the start
     /// (mpv `demuxer-cache-time`). 0 when nothing is buffered ahead.
@@ -69,6 +86,11 @@ impl Default for PlayerSnapshot {
             duration_seconds: 0.0,
             volume: 100.0,
             muted: false,
+            speed: 1.0,
+            audio_stream_index: None,
+            subtitle_stream_index: Some(-1),
+            subtitle_delay: 0.0,
+            audio_delay: 0.0,
             buffering: false,
             buffered_seconds: 0.0,
             video_width: 0,
@@ -92,6 +114,16 @@ pub struct PlayerTrack {
     pub title: String,
     pub lang: Option<String>,
     pub selected: bool,
+    /// The track was added from an Emby external subtitle URL via `sub-add`
+    /// (embedded tracks are opened by mpv itself).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub external: bool,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub forced: bool,
+    /// Emby `MediaStream.Index` this track maps to (embedded: mpv `ff-index`;
+    /// external: the index supplied in [`ExternalSubtitle`]), when known.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub emby_index: Option<i64>,
 }
 
 impl PlayerTrack {
@@ -102,8 +134,31 @@ impl PlayerTrack {
             title,
             lang,
             selected,
+            external: false,
+            forced: false,
+            emby_index: None,
         }
     }
+}
+
+#[cfg(feature = "serde")]
+fn speed_default() -> f64 {
+    1.0
+}
+
+/// One external subtitle stream to add after the file loads.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct ExternalSubtitle {
+    pub url: String,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub title: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub lang: Option<String>,
+    /// Emby `MediaStream.Index`; `None` leaves the track unmapped (`null`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub emby_index: Option<i64>,
 }
 
 /// Geometry hand-off from the web UI (CSS pixels + device pixel ratio).
@@ -165,6 +220,12 @@ fn video_visible_default() -> bool {
 pub struct OpenRequest {
     pub url: String,
     pub start_seconds: Option<f64>,
+    /// External subtitle streams (`isExternal && url`) to add via `sub-add`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub subtitles: Vec<ExternalSubtitle>,
+    /// Session playback speed; `None` means normal speed (1.0).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub speed: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +257,14 @@ impl TrackKind {
         match self {
             TrackKind::Audio => "aid",
             TrackKind::Subtitle => "sid",
+        }
+    }
+
+    /// mpv property used for the audio/subtitle delay (`audio-delay`/`sub-delay`).
+    pub fn delay_property(self) -> &'static str {
+        match self {
+            TrackKind::Audio => "audio-delay",
+            TrackKind::Subtitle => "sub-delay",
         }
     }
 }
@@ -236,6 +305,8 @@ pub enum PlayerCommand {
     Open {
         url: String,
         start_seconds: Option<f64>,
+        subtitles: Vec<ExternalSubtitle>,
+        speed: Option<f64>,
         /// Set by `player_open` when its bounded wait expires. The worker
         /// checks it before `loadfile`, so a timed-out open cannot start
         /// playback after the UI has already shown a failure.
@@ -255,6 +326,11 @@ pub enum PlayerCommand {
     SetTrack {
         kind: TrackKind,
         id: i64,
+    },
+    SetSpeed(f64),
+    SetDelay {
+        kind: TrackKind,
+        seconds: f64,
     },
     Stop,
     /// Ask the worker for the current mpv statistics.

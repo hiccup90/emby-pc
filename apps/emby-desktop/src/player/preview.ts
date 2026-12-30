@@ -1,5 +1,7 @@
 import type { OverlayAction } from "../controls/contract";
 import type { PlayerSnapshot, PlayerTrack } from "./contract";
+import { clampDelay, clampSpeed } from "./playerMath";
+import { nextTrackChoice } from "./tracks";
 
 /**
  * Browser-preview implementation of a control action. Both the main window's
@@ -37,13 +39,46 @@ export function applyPreviewAction(
         status: previous.status === "ended" ? "paused" : previous.status,
       };
     }
+    case "seek-by": {
+      const positionSeconds = Math.min(
+        Math.max(0, previous.positionSeconds + action.seconds),
+        previous.durationSeconds,
+      );
+      return {
+        ...next,
+        positionSeconds,
+        status: previous.status === "ended" ? "paused" : previous.status,
+      };
+    }
     case "set-volume":
       return {
         ...next,
         volume: Math.round(Math.min(100, Math.max(0, action.value))),
       };
+    case "volume-step":
+      return {
+        ...next,
+        volume: Math.round(Math.min(100, Math.max(0, previous.volume + action.delta))),
+      };
     case "toggle-mute":
       return { ...next, muted: !previous.muted };
+    case "set-speed":
+      return { ...next, speed: clampSpeed(action.speed) };
+    case "set-delay":
+      return action.kind === "subtitle"
+        ? { ...next, subtitleDelay: clampDelay(action.seconds) }
+        : { ...next, audioDelay: clampDelay(action.seconds) };
+    case "cycle-track": {
+      const tracks =
+        action.kind === "audio" ? previous.audioTracks : previous.subtitleTracks;
+      const choice = nextTrackChoice(action.kind, tracks);
+      if (!choice) return previous;
+      return applyPreviewAction(previous, {
+        type: "set-track",
+        kind: action.kind,
+        id: choice.id,
+      });
+    }
     case "set-track": {
       const mark = (track: PlayerTrack) => ({
         ...track,

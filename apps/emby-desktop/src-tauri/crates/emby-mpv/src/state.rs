@@ -9,6 +9,12 @@ const POSITION_EPSILON: f64 = 0.05;
 /// Ignore buffered-end jitter below this, so a cached stream does not publish
 /// a snapshot for every 1 ms the demuxer advances.
 const TIME_EPSILON: f64 = 0.25;
+/// Accepted playback-speed range (matches `player_set_speed`).
+pub const SPEED_MIN: f64 = 0.5;
+pub const SPEED_MAX: f64 = 3.0;
+/// Accepted audio/subtitle delay range in seconds (matches `player_set_delay`).
+pub const DELAY_MIN: f64 = -10.0;
+pub const DELAY_MAX: f64 = 10.0;
 
 #[derive(Debug)]
 pub struct SnapshotAssembler {
@@ -18,6 +24,9 @@ pub struct SnapshotAssembler {
     duration: f64,
     volume: f64,
     muted: bool,
+    speed: f64,
+    subtitle_delay: f64,
+    audio_delay: f64,
     buffering: bool,
     /// End of the demuxer cache, in seconds from the file start.
     buffered: f64,
@@ -25,6 +34,8 @@ pub struct SnapshotAssembler {
     video_height: i64,
     audio_tracks: Vec<PlayerTrack>,
     subtitle_tracks: Vec<PlayerTrack>,
+    /// mpv track id → Emby stream index for tracks added via `sub-add`.
+    external_tracks: std::collections::HashMap<i64, i64>,
     error: Option<String>,
     pending_seek: Option<f64>,
     /// Assigned by loadfile, NOT by the next START_FILE: the worker can issue
@@ -65,12 +76,16 @@ impl SnapshotAssembler {
             duration: 0.0,
             volume: 100.0,
             muted: false,
+            speed: 1.0,
+            subtitle_delay: 0.0,
+            audio_delay: 0.0,
             buffering: false,
             buffered: 0.0,
             video_width: 0,
             video_height: 0,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
+            external_tracks: std::collections::HashMap::new(),
             error: None,
             pending_seek: None,
             entry_id: None,
@@ -119,6 +134,49 @@ impl SnapshotAssembler {
             self.muted = muted;
             self.dirty = true;
         }
+    }
+
+    /// Clamped to the supported range; a non-finite value is ignored.
+    pub fn set_speed(&mut self, speed: f64) {
+        if !speed.is_finite() {
+            return;
+        }
+        let next = speed.clamp(SPEED_MIN, SPEED_MAX);
+        if (next - self.speed).abs() > f64::EPSILON {
+            self.speed = next;
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_subtitle_delay(&mut self, seconds: f64) {
+        if !seconds.is_finite() {
+            return;
+        }
+        let next = seconds.clamp(DELAY_MIN, DELAY_MAX);
+        if (next - self.subtitle_delay).abs() > f64::EPSILON {
+            self.subtitle_delay = next;
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_audio_delay(&mut self, seconds: f64) {
+        if !seconds.is_finite() {
+            return;
+        }
+        let next = seconds.clamp(DELAY_MIN, DELAY_MAX);
+        if (next - self.audio_delay).abs() > f64::EPSILON {
+            self.audio_delay = next;
+            self.dirty = true;
+        }
+    }
+
+    /// Remember which Emby stream index an external (`sub-add`) track came from.
+    pub fn remember_external_track(&mut self, track_id: i64, emby_index: i64) {
+        self.external_tracks.insert(track_id, emby_index);
+    }
+
+    pub fn external_emby_index(&self, track_id: i64) -> Option<i64> {
+        self.external_tracks.get(&track_id).copied()
     }
 
     pub fn set_buffering(&mut self, buffering: bool) {
@@ -230,6 +288,10 @@ impl SnapshotAssembler {
         self.video_height = 0;
         self.audio_tracks.clear();
         self.subtitle_tracks.clear();
+        self.external_tracks.clear();
+        self.speed = 1.0;
+        self.subtitle_delay = 0.0;
+        self.audio_delay = 0.0;
         self.dirty = true;
     }
 
@@ -387,6 +449,10 @@ impl SnapshotAssembler {
         self.video_height = 0;
         self.audio_tracks.clear();
         self.subtitle_tracks.clear();
+        self.external_tracks.clear();
+        self.speed = 1.0;
+        self.subtitle_delay = 0.0;
+        self.audio_delay = 0.0;
         self.dirty = true;
     }
 
@@ -403,6 +469,16 @@ impl SnapshotAssembler {
             self.position.max(0.0)
         };
 
+        let audio_stream_index = self
+            .audio_tracks
+            .iter()
+            .find(|track| track.selected)
+            .and_then(|track| track.emby_index);
+        let subtitle_stream_index = match self.subtitle_tracks.iter().find(|track| track.selected) {
+            Some(track) => track.emby_index,
+            None => Some(-1),
+        };
+
         PlayerSnapshot {
             seq: 0, // assigned by SnapshotHub
             status: self.status.as_str().to_string(),
@@ -410,6 +486,11 @@ impl SnapshotAssembler {
             duration_seconds: self.duration,
             volume: self.volume,
             muted: self.muted,
+            speed: self.speed,
+            audio_stream_index,
+            subtitle_stream_index,
+            subtitle_delay: self.subtitle_delay,
+            audio_delay: self.audio_delay,
             buffering: self.buffering,
             buffered_seconds: if self.duration > 0.0 {
                 self.buffered.clamp(0.0, self.duration)
@@ -479,5 +560,82 @@ mod tests {
         assert!(snap.audio_tracks.is_empty());
         assert!(snap.subtitle_tracks.is_empty());
         assert!(snap.error.is_none());
+    }
+
+    fn track(
+        id: i64,
+        kind: TrackKind,
+        selected: bool,
+        external: bool,
+        emby_index: Option<i64>,
+    ) -> PlayerTrack {
+        let mut track = PlayerTrack::new(id, kind, String::new(), None, selected);
+        track.external = external;
+        track.emby_index = emby_index;
+        track
+    }
+
+    #[test]
+    fn snapshot_maps_selected_tracks_to_emby_indices() {
+        let mut asm = asm();
+        assert_eq!(asm.build().audio_stream_index, None);
+        assert_eq!(asm.build().subtitle_stream_index, Some(-1));
+
+        asm.set_tracks(
+            vec![
+                track(1, TrackKind::Audio, false, false, Some(1)),
+                track(2, TrackKind::Audio, true, false, Some(2)),
+            ],
+            vec![
+                track(1, TrackKind::Subtitle, false, false, Some(3)),
+                track(3, TrackKind::Subtitle, true, true, Some(9)),
+            ],
+        );
+        let snap = asm.build();
+        assert_eq!(snap.audio_stream_index, Some(2));
+        assert_eq!(snap.subtitle_stream_index, Some(9));
+        assert!(snap.subtitle_tracks[1].external);
+
+        // Subtitles off is -1; a selected track without a mapping is null.
+        asm.set_tracks(
+            vec![track(1, TrackKind::Audio, true, false, None)],
+            vec![track(1, TrackKind::Subtitle, false, false, Some(3))],
+        );
+        let snap = asm.build();
+        assert_eq!(snap.audio_stream_index, None);
+        assert_eq!(snap.subtitle_stream_index, Some(-1));
+        asm.set_tracks(
+            vec![],
+            vec![track(1, TrackKind::Subtitle, true, false, None)],
+        );
+        assert_eq!(asm.build().subtitle_stream_index, None);
+    }
+
+    #[test]
+    fn speed_and_delays_clamp_to_supported_ranges() {
+        let mut asm = asm();
+        asm.set_speed(5.0);
+        assert_eq!(asm.build().speed, SPEED_MAX);
+        asm.set_speed(0.1);
+        assert_eq!(asm.build().speed, SPEED_MIN);
+        asm.set_speed(f64::NAN);
+        assert_eq!(asm.build().speed, SPEED_MIN);
+        asm.set_subtitle_delay(42.0);
+        asm.set_audio_delay(-42.0);
+        let snap = asm.build();
+        assert_eq!(snap.subtitle_delay, DELAY_MAX);
+        assert_eq!(snap.audio_delay, DELAY_MIN);
+    }
+
+    #[test]
+    fn external_track_map_is_scoped_to_one_open() {
+        let mut asm = asm();
+        asm.remember_external_track(7, 3);
+        assert_eq!(asm.external_emby_index(7), Some(3));
+        asm.on_stopped();
+        assert_eq!(asm.external_emby_index(7), None);
+        asm.remember_external_track(7, 3);
+        asm.begin_open(None);
+        assert_eq!(asm.external_emby_index(7), None);
     }
 }

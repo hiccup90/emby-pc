@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { PlayerSnapshot, PlayerTrack } from "./contract";
+import type { ExternalSubtitle, PlayerSnapshot, PlayerTrack } from "./contract";
 import {
   createPlayerChannel,
   describeError,
   hasTauriRuntime,
   invokePlayerOpen,
   invokePlayerSeek,
+  invokePlayerSetDelay,
   invokePlayerSetMuted,
   invokePlayerSetPaused,
+  invokePlayerSetSpeed,
   invokePlayerSetTrack,
   invokePlayerSetVolume,
   invokePlayerSubscribe,
   invokePlayerToggleFullscreen,
 } from "./tauri";
+import { clampDelay, clampSpeed } from "./playerMath";
 import { applyPreviewAction } from "./preview";
 
 type PlayerTrackKind = PlayerTrack["type"];
@@ -27,6 +30,11 @@ function createIdleSnapshot(): PlayerSnapshot {
     durationSeconds: 0,
     volume: 72,
     muted: false,
+    speed: 1,
+    audioStreamIndex: null,
+    subtitleStreamIndex: -1,
+    subtitleDelay: 0,
+    audioDelay: 0,
     buffering: false,
     bufferedSeconds: 0,
     videoWidth: 0,
@@ -41,6 +49,7 @@ function createPreviewSnapshot(
   volume: number,
   muted: boolean,
   startSeconds = 0,
+  speed = 1,
 ): PlayerSnapshot {
   return {
     seq: 1,
@@ -49,17 +58,22 @@ function createPreviewSnapshot(
     durationSeconds: PREVIEW_DURATION_SECONDS,
     volume,
     muted,
+    speed,
+    audioStreamIndex: 1,
+    subtitleStreamIndex: 1,
+    subtitleDelay: 0,
+    audioDelay: 0,
     buffering: false,
     bufferedSeconds: PREVIEW_DURATION_SECONDS,
     videoWidth: 1920,
     videoHeight: 1080,
     audioTracks: [
-      { id: 1, type: "audio", title: "国语 · 立体声", lang: "zh", selected: true },
-      { id: 2, type: "audio", title: "原声 · 5.1", lang: "en", selected: false },
+      { id: 1, type: "audio", title: "国语 · 立体声", lang: "zh", selected: true, embyIndex: 1 },
+      { id: 2, type: "audio", title: "原声 · 5.1", lang: "en", selected: false, embyIndex: 2 },
     ],
     subtitleTracks: [
-      { id: 1, type: "subtitle", title: "简体中文", lang: "zh", selected: true },
-      { id: 2, type: "subtitle", title: "English", lang: "en", selected: false },
+      { id: 1, type: "subtitle", title: "简体中文", lang: "zh", selected: true, embyIndex: 3 },
+      { id: 2, type: "subtitle", title: "English", lang: "en", selected: false, embyIndex: 4 },
     ],
     error: null,
   };
@@ -87,6 +101,11 @@ export function usePlayer() {
   const mountedRef = useRef(true);
   const lastSeqRef = useRef(-1);
   const openIdRef = useRef(0);
+  /** Extras of the last open; a replay keeps the external subtitles and speed. */
+  const lastOpenExtrasRef = useRef<{ subtitles: ExternalSubtitle[]; speed: number }>({
+    subtitles: [],
+    speed: 1,
+  });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -151,7 +170,11 @@ export function usePlayer() {
   }, [isDesktop]);
 
   const open = useCallback(
-    async (rawUrl: string, startSeconds = 0): Promise<boolean> => {
+    async (
+      rawUrl: string,
+      startSeconds = 0,
+      extras?: { subtitles?: ExternalSubtitle[]; speed?: number },
+    ): Promise<boolean> => {
       const openId = ++openIdRef.current;
       let url: string;
       try {
@@ -162,6 +185,9 @@ export function usePlayer() {
       }
 
       const resumeAt = Number.isFinite(startSeconds) ? Math.max(0, startSeconds) : 0;
+      const subtitles = extras?.subtitles ?? lastOpenExtrasRef.current.subtitles;
+      const speed = clampSpeed(extras?.speed ?? lastOpenExtrasRef.current.speed);
+      lastOpenExtrasRef.current = { subtitles, speed };
       setError(null);
       if (!isDesktop) {
         setSnapshot((previous) => {
@@ -169,6 +195,7 @@ export function usePlayer() {
             previous?.volume ?? 72,
             previous?.muted ?? false,
             resumeAt,
+            speed,
           );
           return { ...base, seq: (previous?.seq ?? 0) + 1 };
         });
@@ -177,7 +204,12 @@ export function usePlayer() {
 
       // SnapshotHub's sequence is monotonic across files and worker rebuilds.
       try {
-        const next = await invokePlayerOpen({ url, startSeconds: resumeAt });
+        const next = await invokePlayerOpen({
+          url,
+          startSeconds: resumeAt,
+          subtitles,
+          speed,
+        });
         if (!mountedRef.current || openId !== openIdRef.current) return false;
         acceptSnapshot(next);
         return true;
@@ -317,16 +349,30 @@ export function usePlayer() {
       const openId = openIdRef.current;
       const applySelection = (previous: PlayerSnapshot | null): PlayerSnapshot | null => {
         if (!previous) return previous;
+        const audioTracks =
+          kind === "audio"
+            ? previous.audioTracks.map((track) => ({ ...track, selected: track.id === id }))
+            : previous.audioTracks;
+        const subtitleTracks =
+          kind === "subtitle"
+            ? previous.subtitleTracks.map((track) => ({ ...track, selected: track.id === id }))
+            : previous.subtitleTracks;
+        const selectedAudio = audioTracks.find((track) => track.selected);
+        const selectedSubtitle = subtitleTracks.find((track) => track.selected);
         return {
           ...previous,
-          audioTracks:
+          audioTracks,
+          subtitleTracks,
+          // Keep the reported indices in step with the optimistic selection;
+          // mpv's track-list event will confirm the same mapping shortly.
+          audioStreamIndex:
             kind === "audio"
-              ? previous.audioTracks.map((track) => ({ ...track, selected: track.id === id }))
-              : previous.audioTracks,
-          subtitleTracks:
+              ? selectedAudio?.embyIndex ?? null
+              : previous.audioStreamIndex,
+          subtitleStreamIndex:
             kind === "subtitle"
-              ? previous.subtitleTracks.map((track) => ({ ...track, selected: track.id === id }))
-              : previous.subtitleTracks,
+              ? selectedSubtitle?.embyIndex ?? -1
+              : previous.subtitleStreamIndex,
         };
       };
 
@@ -381,6 +427,52 @@ export function usePlayer() {
     }
   }, [isDesktop]);
 
+  const setSpeed = useCallback(
+    async (speed: number) => {
+      const next = clampSpeed(speed);
+      setError(null);
+      if (!isDesktop) {
+        setSnapshot((previous) => (previous ? { ...previous, speed: next } : previous));
+        return;
+      }
+      try {
+        await invokePlayerSetSpeed(next);
+        if (!mountedRef.current) return;
+        setSnapshot((previous) => (previous ? { ...previous, speed: next } : previous));
+      } catch (reason) {
+        if (mountedRef.current) setError(describeError(reason, "调整倍速失败"));
+      }
+    },
+    [isDesktop],
+  );
+
+  const setDelay = useCallback(
+    async (kind: "audio" | "subtitle", seconds: number) => {
+      const next = clampDelay(seconds);
+      setError(null);
+      const apply = (previous: PlayerSnapshot | null): PlayerSnapshot | null => {
+        if (!previous) return previous;
+        return kind === "subtitle"
+          ? { ...previous, subtitleDelay: next }
+          : { ...previous, audioDelay: next };
+      };
+      if (!isDesktop) {
+        setSnapshot(apply);
+        return;
+      }
+      try {
+        await invokePlayerSetDelay(kind, next);
+        if (!mountedRef.current) return;
+        setSnapshot(apply);
+      } catch (reason) {
+        if (mountedRef.current) {
+          setError(describeError(reason, kind === "subtitle" ? "调整字幕延迟失败" : "调整音频延迟失败"));
+        }
+      }
+    },
+    [isDesktop],
+  );
+
   return {
     isDesktop,
     snapshot,
@@ -393,6 +485,8 @@ export function usePlayer() {
     setVolume,
     toggleMuted,
     selectTrack,
+    setSpeed,
+    setDelay,
     toggleFullscreen,
   };
 }

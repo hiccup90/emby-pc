@@ -69,3 +69,82 @@ export function findTrackIndexByChoice<T extends { lang: string | null; title: s
   }
   return -1;
 }
+
+/**
+ * ISO 639 variants that name the same language. Emby and mpv disagree on the
+ * code for a language (`chi` vs `zho` vs `zh`), and a user's preferred
+ * language list may use any of them.
+ */
+const LANGUAGE_GROUPS: Record<string, string> = {
+  zh: "zh",
+  zho: "zh",
+  chi: "zh",
+  chs: "zh",
+  cht: "zh",
+  en: "en",
+  eng: "en",
+  ja: "ja",
+  jpn: "ja",
+  ko: "ko",
+  kor: "ko",
+  fr: "fr",
+  fra: "fr",
+  fre: "fr",
+  de: "de",
+  deu: "de",
+  ger: "de",
+  es: "es",
+  spa: "es",
+  it: "it",
+  ita: "it",
+  ru: "ru",
+  rus: "ru",
+  pt: "pt",
+  por: "pt",
+  th: "th",
+  tha: "th",
+};
+
+function canonicalLanguage(code: string): string {
+  const base = code.trim().toLowerCase().split(/[-_]/)[0];
+  return LANGUAGE_GROUPS[base] ?? base;
+}
+
+/** "chi,zh,zho" → ["chi", "zh", "zho"]; `off` is not a language. */
+export function parseLanguagePreference(value: string | null | undefined): string[] {
+  return (value ?? "")
+    .split(",")
+    .map((code) => code.trim().toLowerCase())
+    .filter((code) => code.length > 0 && code !== "off");
+}
+
+/** Case-insensitive, variant- and region-tolerant language match. */
+export function languageMatches(trackLang: string | null, wanted: string): boolean {
+  if (!trackLang) return false;
+  const track = canonicalLanguage(trackLang);
+  const want = canonicalLanguage(wanted);
+  if (!track || !want) return false;
+  return track === want || track.startsWith(want) || want.startsWith(track);
+}
+
+/**
+ * First track matching the user's preferred language list, in list order.
+ * For subtitles a non-forced track wins over a forced one of the same language.
+ */
+export function findPreferredTrackIndex<T extends { lang: string | null; forced?: boolean }>(
+  tracks: readonly T[],
+  preferred: readonly string[],
+  preferNonForced = false,
+): number {
+  for (const wanted of preferred) {
+    let forcedMatch = -1;
+    for (let index = 0; index < tracks.length; index += 1) {
+      const track = tracks[index];
+      if (!languageMatches(track.lang, wanted)) continue;
+      if (!preferNonForced || !track.forced) return index;
+      if (forcedMatch < 0) forcedMatch = index;
+    }
+    if (forcedMatch >= 0) return forcedMatch;
+  }
+  return -1;
+}

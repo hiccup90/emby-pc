@@ -13,7 +13,7 @@ resolver = "2"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 emby-api = { path = "crates/emby-api", features = ["tls"] }
 emby-mpv = { path = "crates/emby-mpv", default-features = false, features = ["serde"] }
 # Used by the settings module's JSON file and Tauri command argument types.

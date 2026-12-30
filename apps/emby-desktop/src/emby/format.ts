@@ -162,6 +162,24 @@ export function introSegment(
 }
 
 /**
+ * Emby's `CreditsStart` marker (end credits). The first valid marker in
+ * playback order wins; absent when the server sent none.
+ */
+export function creditsStartSeconds(
+  chapters: EmbyChapter[] | null | undefined,
+): number | null {
+  const marker = (chapters ?? [])
+    .filter(
+      (chapter) =>
+        markerKind(chapter) === "creditsstart" &&
+        Number.isFinite(chapter.startSeconds) &&
+        chapter.startSeconds > 0,
+    )
+    .sort((a, b) => a.startSeconds - b.startSeconds)[0];
+  return marker ? marker.startSeconds : null;
+}
+
+/**
  * Player metadata for one item. `PlaybackInfo` supplies the media source's
  * chapters on every launch (list/continue-watching included); detail responses
  * are the fallback when the server omits them there. When neither list carries

@@ -21,6 +21,8 @@ export type IconName =
   | "info"
   | "more"
   | "check"
+  | "filter"
+  | "heart"
   | "select"
   | "identify"
   | "trash"
@@ -151,6 +153,10 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
       </>
     ),
     check: <path d="m5 12.5 4.5 4.5L19 7.5" />,
+    filter: <path d="M4 5h16l-6 7.6V19l-4-2v-4.4z" />,
+    heart: (
+      <path d="M20.8 6.6a5.5 5.5 0 0 0-7.8 0L12 7.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 23l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z" />
+    ),
     select: (
       <>
         <rect x="3.5" y="3.5" width="17" height="17" rx="2.5" strokeDasharray="3 2.5" />

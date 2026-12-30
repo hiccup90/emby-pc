@@ -3,11 +3,14 @@ import { listen } from "@tauri-apps/api/event";
 import { EMBY_SESSION_EVENT } from "./contract";
 import type {
   EmbyApplyRemoteSearchRequest,
+  EmbyLibraryFilters,
+  EmbyLibraryFiltersRequest,
   EmbyItem,
   EmbyItemsPage,
   EmbyItemsRequest,
   EmbyPersonItemsRequest,
   EmbyPlaybackTarget,
+  EmbyPlayMethod,
   EmbyRemoteSearchRequest,
   EmbyRemoteSearchResult,
   EmbyResumeRequest,
@@ -19,9 +22,13 @@ import type {
   EmbySetPlayedRequest,
   EmbyView,
 } from "./contract";
+import { replayPendingPlaybackReports } from "./playback";
 
 export type {
   EmbyApplyRemoteSearchRequest,
+  EmbyFilterOption,
+  EmbyLibraryFilters,
+  EmbyLibraryFiltersRequest,
   EmbyItemsRequest,
   EmbyPersonItemsRequest,
   EmbyRemoteSearchRequest,
@@ -60,6 +67,10 @@ interface EmbyPlaybackReportRequest {
   paused: boolean;
   muted: boolean;
   event: EmbyPlaybackEvent;
+  playMethod?: EmbyPlayMethod;
+  audioStreamIndex?: number;
+  subtitleStreamIndex?: number;
+  playbackRate?: number;
 }
 
 type TauriAwareWindow = Window & { __TAURI_INTERNALS__?: unknown };
@@ -118,6 +129,7 @@ function rawEmbyErrorMessage(error: unknown): string {
 const REASON_TEXT: Record<EmbySessionReason, string | null> = {
   none: null,
   token_rejected: "登录已失效，请重新登录。",
+  not_found: null,
   invalid_credentials: "用户名或密码不正确。",
   unreachable: "无法连接 Emby 服务器，请检查地址、端口与网络。",
   storage_error: "无法读写本地登录信息，请检查磁盘权限。",
@@ -130,7 +142,8 @@ export function isSessionReason(value: unknown): value is EmbySessionReason {
   return typeof value === "string" && value in REASON_TEXT;
 }
 
-function embyErrorReason(error: unknown): EmbySessionReason | null {
+/** Machine-readable reason of a rejected `emby_*` call, when it carries one. */
+export function embyErrorReason(error: unknown): EmbySessionReason | null {
   if (typeof error !== "object" || error === null) return null;
   const value = (error as { reason?: unknown }).reason;
   return isSessionReason(value) ? value : null;
@@ -162,7 +175,10 @@ async function invokeEmby<T>(command: string, args?: Record<string, unknown>): P
 }
 
 export async function embyLogin(req: EmbyCredentials): Promise<EmbySession> {
-  return invokeEmby<EmbySession>("emby_login", { req });
+  const session = await invokeEmby<EmbySession>("emby_login", { req });
+  // Background: replaying queued stop reports must not delay the login result.
+  void replayPendingPlaybackReports(session);
+  return session;
 }
 
 export async function embyLogout(): Promise<EmbySessionBoot> {
@@ -171,7 +187,14 @@ export async function embyLogout(): Promise<EmbySessionBoot> {
 
 /** Single-flight startup restore; pass force=true only for a user retry. */
 export async function embySessionBoot(force = false): Promise<EmbySessionBoot> {
-  return invokeEmby<EmbySessionBoot>("emby_session_boot", force ? { force: true } : undefined);
+  const boot = await invokeEmby<EmbySessionBoot>(
+    "emby_session_boot",
+    force ? { force: true } : undefined,
+  );
+  if (boot.status === "signedIn" && boot.session) {
+    void replayPendingPlaybackReports(boot.session);
+  }
+  return boot;
 }
 
 /** Subscribe to the backend's signed-out event (running 401). */
@@ -187,6 +210,13 @@ export async function embyViews(): Promise<EmbyView[]> {
 
 export async function embyItems(req: EmbyItemsRequest): Promise<EmbyItemsPage> {
   return invokeEmby<EmbyItemsPage>("emby_items", { req });
+}
+
+/** Filter dropdown values of one library scope. */
+export async function embyLibraryFilters(
+  req: EmbyLibraryFiltersRequest = {},
+): Promise<EmbyLibraryFilters> {
+  return invokeEmby<EmbyLibraryFilters>("emby_library_filters", { req });
 }
 
 export async function embyResume(req: EmbyResumeRequest = {}): Promise<EmbyItemsPage> {

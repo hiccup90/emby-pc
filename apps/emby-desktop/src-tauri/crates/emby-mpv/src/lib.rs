@@ -32,7 +32,7 @@ pub use seq::SeqLatch;
 pub use session::{PlayerSession, SessionConfig, SHUTDOWN_TIMEOUT};
 pub use state::SnapshotAssembler;
 pub use types::{
-    OpenRequest, PlayerCommand, PlayerSnapshot, PlayerStats, PlayerStatus, PlayerTrack, TrackKind,
-    VideoSync,
+    ExternalSubtitle, OpenRequest, PlayerCommand, PlayerSnapshot, PlayerStats, PlayerStatus,
+    PlayerTrack, TrackKind, VideoSync,
     STATUS_ENDED, STATUS_ERROR, STATUS_IDLE, STATUS_LOADING, STATUS_PAUSED, STATUS_PLAYING,
 };

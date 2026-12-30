@@ -9,6 +9,7 @@ mod emby;
 mod overlay;
 mod player;
 mod settings;
+mod tray;
 mod video_window;
 mod window_state;
 
@@ -89,6 +90,13 @@ fn main() {
             // Session store lives in the app config dir; a failure here is
             // fatal because login/logout could not persist anything.
             app.manage(emby::EmbyService::new(app.handle())?);
+            // Apply the persisted window preference before the first paint.
+            if let Some(service) = app.try_state::<PlayerService>() {
+                let _ = window.set_always_on_top(service.current_settings().always_on_top);
+            }
+            if let Err(err) = tray::create(app.handle()) {
+                eprintln!("[desktop] system tray unavailable: {err}");
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -103,7 +111,18 @@ fn main() {
                 // Stop mpv while the Tauri window still exists:
                 // `terminate_destroy` must run before the parent HWND is
                 // destroyed.
-                WindowEvent::CloseRequested { .. } => {
+                WindowEvent::CloseRequested { api, .. } => {
+                    // "Minimize to tray": keep the app and playback running,
+                    // unless the tray's own Quit action asked for the close.
+                    if !tray::quit_requested() {
+                        if let Some(service) = app.try_state::<PlayerService>() {
+                            if service.current_settings().minimize_to_tray {
+                                api.prevent_close();
+                                tray::hide_to_tray(app);
+                                return;
+                            }
+                        }
+                    }
                     if let Some(state) = app.try_state::<window_state::WindowState>() {
                         state.save(window);
                     }
@@ -195,6 +214,7 @@ fn main() {
             emby::emby_views,
             emby::emby_items,
             emby::emby_resume,
+            emby::emby_library_filters,
             emby::emby_item,
             emby::emby_similar,
             emby::emby_person_items,
@@ -217,6 +237,8 @@ fn main() {
             player::player_set_volume,
             player::player_set_muted,
             player::player_set_track,
+            player::player_set_speed,
+            player::player_set_delay,
             player::player_stop,
             player::player_stats,
             player::player_toggle_fullscreen,

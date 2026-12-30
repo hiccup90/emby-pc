@@ -5,24 +5,53 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   invokePlayerUiMode,
   onOverlayRequest,
+  onOverlayPanels,
   publishOverlayState,
+  sendOverlayCommand,
 } from "../controls/bridge";
-import type { OverlayAction, OverlayStateInput } from "../controls/contract";
+import type { OverlayAction, OverlayOsd, OverlayPanels, OverlayStateInput } from "../controls/contract";
 import type { EmbyPlaybackTarget } from "../emby/contract";
 import { embyImageUrl, embyItem } from "../emby/client";
+import { creditsStartSeconds } from "../emby/format";
 import { PlaybackReports } from "../emby/playback";
-import type { PlaybackMeta, PlayerStats, PlayerStatus, SkipIntroMode } from "./contract";
+import type {
+  ExternalSubtitle,
+  PlaybackMeta,
+  PlayerStats,
+  PlayerStatus,
+  PlayerTrack,
+  SkipIntroMode,
+} from "./contract";
 import { invokePlayerStats, invokePlayerStop } from "./tauri";
 import {
   findTrackIndexByChoice,
+  findPreferredTrackIndex,
+  parseLanguagePreference,
   readTrackPreference,
   writeTrackPreference,
 } from "./trackPreference";
+import {
+  clampDelay,
+  clampSpeed,
+  formatDelay,
+  formatSpeed,
+  formatTime,
+  chapterTarget,
+} from "./playerMath";
+import {
+  isInteractiveKeyTarget,
+  isTypingKeyTarget,
+  resolvePlayerKey,
+} from "./keymap";
+import { nextTrackChoice, trackLabel } from "./tracks";
+import { getSettings } from "../settings/tauri";
 import { usePlayer } from "./usePlayer";
 import { useVideoSync } from "./useVideoSync";
 
 /** Coalescing window for position-only overlay updates (mpv reports several per second). */
 const OVERLAY_STATE_THROTTLE_MS = 250;
+/** How long a transient OSD message stays on screen. */
+const OSD_MS = 2000;
 /** Wide enough for the control bar's logo at 4K; the file is a transparent PNG. */
 const LOGO_MAX_WIDTH = 520;
 
@@ -127,6 +156,8 @@ export default function PlayerPage({
     setVolume,
     toggleMuted,
     selectTrack,
+    setSpeed,
+    setDelay,
     toggleFullscreen,
   } = usePlayer();
 
@@ -144,10 +175,47 @@ export default function PlayerPage({
   }, [isDesktop, playback, restart]);
   const [openedRun, setOpenedRun] = useState<typeof run>(null);
   const currentRun = run && openedRun === run ? run : null;
+  /**
+   * Emby's `CreditsStart` marker: announce the end credits once per entry and
+   * let the controls offer "下一集". Nothing auto-skips or auto-plays; seeking
+   * back before the marker allows the prompt to appear again.
+   */
+  const creditsStart = useMemo(
+    () => (currentRun ? creditsStartSeconds(currentRun.playback.chapters) : null),
+    [currentRun],
+  );
   const latestRunRef = useRef<typeof run>(run);
   const latestSnapshotRef = useRef(snapshot);
   latestRunRef.current = run;
   latestSnapshotRef.current = snapshot;
+  /** Last track indices reported for the current run (to send on change). */
+  const reportedTracksRef = useRef<{
+    run: typeof run;
+    audio: number | null;
+    subtitle: number | null;
+  } | null>(null);
+  /** Current session speed, passed to the next open (not persisted). */
+  const speedRef = useRef(1);
+  useEffect(() => {
+    if (snapshot) speedRef.current = snapshot.speed;
+  }, [snapshot?.speed]);
+  /** External subtitle streams of the current item, mapped onto Emby indices. */
+  const externalSubtitles = useMemo<ExternalSubtitle[]>(() => {
+    const streams = playback?.subtitleStreams ?? [];
+    return streams
+      .filter(
+        (stream) =>
+          stream.isExternal === true &&
+          typeof stream.url === "string" &&
+          stream.url.trim().length > 0,
+      )
+      .map((stream) => ({
+        url: (stream.url ?? "").trim(),
+        title: stream.title?.trim() || stream.language?.trim() || "外挂字幕",
+        lang: stream.language?.trim() || null,
+        embyIndex: stream.index,
+      }));
+  }, [playback]);
   const playbackKey = playback ? `${playback.itemId}:${playback.playSessionId ?? ""}` : null;
   /** Intro key already auto-skipped for the current episode. */
   const autoSkippedRef = useRef<string | null>(null);
@@ -171,6 +239,52 @@ export default function PlayerPage({
    * and the pointer is over this WebView, not over the overlay.
    */
   const [controlsVisible, setControlsVisible] = useState(true);
+  /** Transient OSD text; sent to the controls window so it survives bar fade. */
+  const [osd, setOsd] = useState<OverlayOsd | null>(null);
+  const osdIdRef = useRef(0);
+  const osdTimerRef = useRef<number | null>(null);
+  const showOsd = useCallback((text: string) => {
+    osdIdRef.current += 1;
+    setOsd({ id: osdIdRef.current, text });
+    if (osdTimerRef.current !== null) window.clearTimeout(osdTimerRef.current);
+    osdTimerRef.current = window.setTimeout(() => {
+      osdTimerRef.current = null;
+      setOsd(null);
+    }, OSD_MS);
+  }, []);
+  useEffect(
+    () => () => {
+      if (osdTimerRef.current !== null) window.clearTimeout(osdTimerRef.current);
+    },
+    [],
+  );
+  /** Overlay-owned panel state, so Esc closes the menu/help before leaving. */
+  const panelsRef = useRef<OverlayPanels>({ menu: null, help: false });
+  /** Preferred languages from settings; null until the settings read resolves. */
+  const [preferredLanguages, setPreferredLanguages] = useState<{
+    audio: string;
+    subtitle: string;
+  } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void getSettings()
+      .then((settings) => {
+        if (cancelled) return;
+        setPreferredLanguages({
+          audio: settings.preferredAudioLanguage ?? "",
+          subtitle: settings.preferredSubtitleLanguage ?? "",
+        });
+      })
+      .catch((reason: unknown) => {
+        console.warn("[player] could not read the preferred languages", reason);
+        if (!cancelled) setPreferredLanguages({ audio: "", subtitle: "" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  /** Credits were already announced for this entry; reset when seeking back. */
+  const creditsHintedRef = useRef(false);
 
   /**
    * Overlay logo. The item's own tag is free (copied by `itemPlaybackMeta`);
@@ -229,15 +343,19 @@ export default function PlayerPage({
             // Only episodes carry neighbours; a movie has neither key and the
             // controls then render no episode transport at all.
             ...(episodeNav
-              ? { hasPrevEpisode: episodeNav.hasPrev, hasNextEpisode: episodeNav.hasNext }
+              ? {
+                  hasPrevEpisode: episodeNav.hasPrev && onPrevious !== undefined,
+                  hasNextEpisode: episodeNav.hasNext && onNext !== undefined,
+                }
               : {}),
             // Auto mode still carries `intro` for the seek, but the controls
             // must not show a manual button that the automatic skip already
             // handles. Off mode carries neither.
             skipIntroButton: skipIntro === "button",
+            creditsStartSeconds: creditsStart,
           }
         : null,
-    [episodeNav, meta, logoUrl, skipIntro],
+    [creditsStart, episodeNav, meta, logoUrl, onNext, onPrevious, skipIntro],
   );
 
   const isFullscreenRef = useRef(isFullscreen);
@@ -271,18 +389,23 @@ export default function PlayerPage({
     setNextUnavailable(false);
     autoSkippedRef.current = null;
     restoredTracks.current = { audio: false, subtitle: false };
+    creditsHintedRef.current = false;
+    setOsd(null);
     if (!run) return;
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
-      void open(run.playback.url, run.seconds).then((opened) => {
+      void open(run.playback.url, run.seconds, {
+        subtitles: externalSubtitles,
+        speed: speedRef.current,
+      }).then((opened) => {
         if (!cancelled && opened) setOpenedRun(run);
       });
     });
     return () => {
       cancelled = true;
     };
-  }, [run, open]);
+  }, [run, open, externalSubtitles]);
 
   useEffect(() => {
     const stopOnClose = () => {
@@ -300,6 +423,25 @@ export default function PlayerPage({
     if (currentRun && snapshot) currentRun.reports.observe(snapshot);
   }, [currentRun, snapshot]);
 
+  // A track switch changes the Emby stream indices without changing the
+  // play/pause state; `observe` only updates its local fields, so send one
+  // progress report as soon as the new selection reaches the snapshot.
+  useEffect(() => {
+    if (!currentRun || !snapshot || !openedRun) return;
+    if (snapshot.status !== "playing" && snapshot.status !== "paused") return;
+    const next = {
+      run: currentRun,
+      audio: snapshot.audioStreamIndex,
+      subtitle: snapshot.subtitleStreamIndex,
+    };
+    const previous = reportedTracksRef.current;
+    reportedTracksRef.current = next;
+    if (!previous || previous.run !== currentRun) return;
+    if (previous.audio !== next.audio || previous.subtitle !== next.subtitle) {
+      currentRun.reports.progress();
+    }
+  }, [currentRun, openedRun, snapshot]);
+
   useEffect(() => {
     if (!currentRun || status !== "playing") return;
     const timer = window.setInterval(() => currentRun.reports.progress(), 10_000);
@@ -308,22 +450,47 @@ export default function PlayerPage({
 
   // Audio and subtitles may arrive in different snapshots. Restore each once;
   // neither a default track nor a restore should overwrite a user's choice.
+  // Priority: remembered choice for this item > preferred language setting >
+  // mpv's own default.
   useEffect(() => {
-    if (!currentRun || !snapshot || !trackScope) return;
+    if (!currentRun || !snapshot) return;
     if (snapshot.status !== "playing" && snapshot.status !== "paused") return;
+    const saved = trackScope ? readTrackPreference(trackScope) : null;
     for (const kind of ["audio", "subtitle"] as const) {
       const tracks = kind === "audio" ? snapshot.audioTracks : snapshot.subtitleTracks;
       if (restoredTracks.current[kind] || !tracks.length) continue;
-      restoredTracks.current[kind] = true;
-      const choice = readTrackPreference(trackScope)?.[kind];
+      const choice = saved?.[kind];
       if (kind === "subtitle" && choice === null) {
+        restoredTracks.current[kind] = true;
         if (tracks.some((track) => track.selected)) void selectTrack(kind, -1);
-      } else if (choice) {
-        const track = tracks[findTrackIndexByChoice(tracks, choice)];
-        if (track && !track.selected) void selectTrack(kind, track.id);
+        continue;
       }
+      if (choice) {
+        const index = findTrackIndexByChoice(tracks, choice);
+        if (index >= 0) {
+          restoredTracks.current[kind] = true;
+          if (!tracks[index].selected) void selectTrack(kind, tracks[index].id);
+          continue;
+        }
+        // The remembered track is not in this file (another edition or a
+        // dropped language): fall through to the language preference.
+      }
+      // No per-item choice yet: fall back to the preferred-language setting.
+      // Wait for the settings read so mpv's default is not left in place when
+      // the user configured a language.
+      if (!preferredLanguages) continue;
+      restoredTracks.current[kind] = true;
+      const pref = kind === "audio" ? preferredLanguages.audio : preferredLanguages.subtitle;
+      if (kind === "subtitle" && pref.trim().toLowerCase() === "off") {
+        if (tracks.some((track) => track.selected)) void selectTrack(kind, -1);
+        continue;
+      }
+      const codes = parseLanguagePreference(pref);
+      if (!codes.length) continue;
+      const index = findPreferredTrackIndex(tracks, codes, kind === "subtitle");
+      if (index >= 0 && !tracks[index].selected) void selectTrack(kind, tracks[index].id);
     }
-  }, [currentRun, snapshot, trackScope, selectTrack]);
+  }, [currentRun, snapshot, trackScope, selectTrack, preferredLanguages]);
 
   // mpv statistics exist only while the overlay's info panel is open: the
   // controls window asks for them (overlay-request {stats:true}) and drops the
@@ -491,6 +658,18 @@ export default function PlayerPage({
     snapshot?.status,
   ]);
 
+  useEffect(() => {
+    if (!currentRun || creditsStart === null || !snapshot) return;
+    if (snapshot.status !== "playing" && snapshot.status !== "paused") return;
+    if (snapshot.positionSeconds < creditsStart) {
+      creditsHintedRef.current = false;
+      return;
+    }
+    if (creditsHintedRef.current) return;
+    creditsHintedRef.current = true;
+    showOsd("已进入片尾");
+  }, [creditsStart, currentRun, showOsd, snapshot?.positionSeconds, snapshot?.status]);
+
   const retryPlayback = useCallback(() => {
     if (failedStep) {
       void runEpisodeStep(failedStep);
@@ -512,35 +691,114 @@ export default function PlayerPage({
     }
   }, [cancelStep, currentRun, openedRun, status, togglePause]);
 
+  /** Apply a track choice (menu or keyboard cycle) and remember it per item. */
+  const applyTrackSelection = useCallback(
+    (kind: "audio" | "subtitle", id: number | "no", track: PlayerTrack | null) => {
+      if (!currentRun) return;
+      restoredTracks.current[kind] = true;
+      void selectTrack(kind, typeof id === "number" ? id : -1).then((ok) => {
+        if (!ok || !trackScope || latestRunRef.current !== currentRun) return;
+        writeTrackPreference(trackScope, {
+          ...readTrackPreference(trackScope),
+          [kind]: track ? { lang: track.lang, title: track.title } : null,
+        });
+      });
+    },
+    [currentRun, selectTrack, trackScope],
+  );
+
   const handleOverlayAction = useCallback(
     (action: OverlayAction) => {
       switch (action.type) {
         case "toggle-play":
           togglePlayback();
           break;
-        case "seek":
-          handleSeek(action.seconds);
+        case "seek": {
+          if (!currentRun || !snapshot || snapshot.durationSeconds <= 0) break;
+          const target = Math.min(snapshot.durationSeconds, Math.max(0, action.seconds));
+          handleSeek(target);
+          showOsd(formatTime(target));
           break;
-        case "set-volume":
-          void setVolume(action.value);
+        }
+        case "seek-by": {
+          if (!currentRun || !snapshot || snapshot.durationSeconds <= 0) break;
+          const target = Math.min(
+            snapshot.durationSeconds,
+            Math.max(0, snapshot.positionSeconds + action.seconds),
+          );
+          handleSeek(target);
+          showOsd(formatTime(target));
           break;
-        case "toggle-mute":
+        }
+        case "set-volume": {
+          const value = Math.round(Math.min(100, Math.max(0, action.value)));
+          void setVolume(value);
+          showOsd(`音量 ${value}%`);
+          break;
+        }
+        case "volume-step": {
+          if (!snapshot) break;
+          const value = Math.round(Math.min(100, Math.max(0, snapshot.volume + action.delta)));
+          void setVolume(value);
+          showOsd(`音量 ${value}%`);
+          break;
+        }
+        case "toggle-mute": {
+          if (!snapshot) break;
+          const next = !snapshot.muted;
           void toggleMuted();
+          showOsd(next ? "已静音" : "取消静音");
           break;
+        }
         case "set-track": {
           if (!currentRun || !snapshot) break;
           const { kind, id } = action;
           const tracks = kind === "audio" ? snapshot.audioTracks : snapshot.subtitleTracks;
-          const track = tracks.find((entry) => entry.id === id);
+          const track = tracks.find((entry) => entry.id === id) ?? null;
           if (!track && !(kind === "subtitle" && id === "no")) break;
-          restoredTracks.current[kind] = true;
-          void selectTrack(kind, track?.id ?? -1).then((ok) => {
-            if (!ok || !trackScope || latestRunRef.current !== currentRun) return;
-            writeTrackPreference(trackScope, {
-              ...readTrackPreference(trackScope),
-              [kind]: track ? { lang: track.lang, title: track.title } : null,
-            });
-          });
+          applyTrackSelection(kind, id, track);
+          const name = track
+            ? trackLabel(track, kind === "audio" ? "音轨" : "字幕").title
+            : "关闭";
+          showOsd(`${kind === "audio" ? "音轨" : "字幕"}：${name}`);
+          break;
+        }
+        case "cycle-track": {
+          if (!snapshot) break;
+          const tracks =
+            action.kind === "audio" ? snapshot.audioTracks : snapshot.subtitleTracks;
+          const choice = nextTrackChoice(action.kind, tracks);
+          if (!choice) break;
+          applyTrackSelection(action.kind, choice.id, choice.track);
+          const name = choice.track
+            ? trackLabel(choice.track, action.kind === "audio" ? "音轨" : "字幕").title
+            : "关闭";
+          showOsd(`${action.kind === "audio" ? "音轨" : "字幕"}：${name}`);
+          break;
+        }
+        case "chapter-step": {
+          if (!snapshot || snapshot.durationSeconds <= 0) break;
+          const target = chapterTarget(
+            meta?.chapters ?? [],
+            snapshot.positionSeconds,
+            action.delta,
+          );
+          if (!target) break;
+          handleSeek(Math.min(target.seconds, snapshot.durationSeconds));
+          showOsd(`章节：${target.title || formatTime(target.seconds)}`);
+          break;
+        }
+        case "set-speed": {
+          const next = clampSpeed(action.speed);
+          void setSpeed(next);
+          showOsd(`倍速 ${formatSpeed(next)}`);
+          break;
+        }
+        case "set-delay": {
+          const next = clampDelay(action.seconds);
+          void setDelay(action.kind, next);
+          const label = action.kind === "subtitle" ? "字幕延迟" : "音频延迟";
+          showOsd(next === 0 ? `${label} 已重置` : `${label} ${formatDelay(next)}`);
           break;
         }
         case "toggle-fullscreen":
@@ -563,18 +821,21 @@ export default function PlayerPage({
       }
     },
     [
+      applyTrackSelection,
+      currentRun,
       handleSeek,
       leavePlayer,
+      meta,
       retryPlayback,
       runEpisodeStep,
-      selectTrack,
+      setDelay,
+      setSpeed,
       setVolume,
+      showOsd,
+      snapshot,
       toggleFullscreen,
       toggleMuted,
       togglePlayback,
-      currentRun,
-      snapshot,
-      trackScope,
     ],
   );
 
@@ -624,6 +885,7 @@ export default function PlayerPage({
     stats: null,
     error: null,
     notice: null,
+    osd: null,
   });
   const lastPublishAtRef = useRef(0);
   const publishTimerRef = useRef<number | null>(null);
@@ -669,6 +931,11 @@ export default function PlayerPage({
     snapshot?.subtitleTracks.find((track) => track.selected)?.id ?? "none",
     snapshot?.volume ?? 0,
     snapshot?.muted ?? false,
+    snapshot?.speed ?? 1,
+    snapshot?.subtitleDelay ?? 0,
+    snapshot?.audioDelay ?? 0,
+    snapshot?.audioTracks.length ?? 0,
+    snapshot?.subtitleTracks.length ?? 0,
     snapshot?.durationSeconds ?? 0,
     errorText ?? "",
     notice ?? "",
@@ -677,10 +944,12 @@ export default function PlayerPage({
     meta?.chapters?.length ?? 0,
     meta?.intro?.startSeconds ?? -1,
     meta?.intro?.endSeconds ?? -1,
+    creditsStart ?? -1,
     skipIntro === "button" ? 1 : 0,
     logoUrl ?? "",
     episodeNav ? `${episodeNav.hasPrev}:${episodeNav.hasNext}` : "none",
     stats ? 1 : 0,
+    osd ? `${osd.id}:${osd.text}` : "",
   ].join("|");
 
   useEffect(() => {
@@ -693,16 +962,19 @@ export default function PlayerPage({
       stats: stats ?? null,
       error: errorText,
       notice,
+      osd,
     };
     const urgent = stateSignature !== lastSignatureRef.current;
     lastSignatureRef.current = stateSignature;
     scheduleOverlayState(urgent);
   }, [
+    creditsStart,
     episodeNav,
     errorText,
     isDesktop,
     meta,
     notice,
+    osd,
     overlayMeta,
     scheduleOverlayState,
     snapshot,
@@ -750,6 +1022,7 @@ export default function PlayerPage({
         stats: null,
         error: null,
         notice: null,
+        osd: null,
       };
       void publishOverlayState(overlayStateRef.current).catch(() => {
         // The controls window may already be hidden or gone.
@@ -789,6 +1062,19 @@ export default function PlayerPage({
       .catch((reason) => {
         console.warn("[player] could not listen for overlay visibility", reason);
       });
+    void onOverlayPanels((panels) => {
+      panelsRef.current = panels;
+    })
+      .then((stop) => {
+        if (disposed) {
+          stop();
+          return;
+        }
+        stops.push(stop);
+      })
+      .catch((reason) => {
+        console.warn("[player] could not listen for overlay panels", reason);
+      });
     // Native stage clicks arrive from the Rust side: the mpv child window eats
     // the real mouse event, so the window implements focus + double-click and
     // forwards the fullscreen intent here.
@@ -812,72 +1098,46 @@ export default function PlayerPage({
   }, [isDesktop]);
 
   // Keyboard shortcuts stay on the main window for when the overlay has no
-  // focus; the overlay implements the same keys for its own window. The
-  // listener is registered once and reads current state/actions through refs;
-  // depending on `snapshot` rebuilt it several times per second.
+  // focus; the controls window runs the same shared keymap (`src/player/keymap.ts`)
+  // for its own window. The listener is registered once and reads current
+  // state through refs.
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
-  const keyActionsRef = useRef({
-    leavePlayer,
-    handleSeek,
-    togglePlayback,
-    toggleFullscreen,
-    toggleMuted,
-  });
-  keyActionsRef.current = {
-    leavePlayer,
-    handleSeek,
-    togglePlayback,
-    toggleFullscreen,
-    toggleMuted,
-  };
+  const leavePlayerRef = useRef(leavePlayer);
+  leavePlayerRef.current = leavePlayer;
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
-      const target = event.target;
-      const interactive =
-        target instanceof HTMLElement &&
-        Boolean(
-          target.closest(
-            "input, textarea, select, button, a, [contenteditable='true'], [role='menu']",
-          ),
-        );
-
-      if (event.key === "Escape") {
+      const resolved = resolvePlayerKey(event, snapshotRef.current);
+      if (!resolved) return;
+      if (resolved.kind === "escape") {
         event.preventDefault();
-        keyActionsRef.current.leavePlayer();
+        // Esc closes an open overlay menu/help panel first; only a bare Esc
+        // leaves the player.
+        if (panelsRef.current.help || panelsRef.current.menu !== null) {
+          void sendOverlayCommand({ type: "escape" }).catch((reason: unknown) => {
+            console.warn("[player] could not close the overlay panel", reason);
+          });
+          return;
+        }
+        leavePlayerRef.current();
         return;
       }
-
-      if (interactive) return;
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-
-      if (event.code === "Space") {
+      if (resolved.kind === "help") {
+        if (event.repeat || isTypingKeyTarget(event.target)) return;
         event.preventDefault();
-        keyActionsRef.current.togglePlayback();
+        void sendOverlayCommand({ type: "toggle-help" }).catch((reason: unknown) => {
+          console.warn("[player] could not toggle help", reason);
+        });
         return;
       }
-
-      const current = snapshotRef.current;
-      if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-        if (!current || current.durationSeconds <= 0) return;
-        event.preventDefault();
-        const delta = event.key === "ArrowRight" ? 10 : -10;
-        keyActionsRef.current.handleSeek(current.positionSeconds + delta);
-        return;
-      }
-
-      if (event.key.toLowerCase() === "f") {
-        event.preventDefault();
-        void keyActionsRef.current.toggleFullscreen();
-        return;
-      }
-
-      if (event.key.toLowerCase() === "m") {
-        event.preventDefault();
-        void keyActionsRef.current.toggleMuted();
-      }
+      // The help panel is modal: other shortcuts wait until it closes.
+      if (panelsRef.current.help) return;
+      if (isInteractiveKeyTarget(event.target)) return;
+      if (event.repeat && !resolved.repeatable) return;
+      event.preventDefault();
+      overlayActionRef.current(resolved.action);
     };
 
     window.addEventListener("keydown", onKeyDown);

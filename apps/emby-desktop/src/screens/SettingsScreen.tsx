@@ -4,7 +4,7 @@ import type { EmbyView } from "../emby/contract";
 import { describeEmbyError, hasTauriRuntime } from "../emby/client";
 import { collectionTypeOf, defaultHomeViewIds } from "../emby/library";
 import { DEFAULT_APP_SETTINGS, getSettings, saveSettings } from "../settings/tauri";
-import type { AppSettings, VideoQuality } from "../settings/tauri";
+import type { AppSettings, SubtitleStyle, VideoQuality } from "../settings/tauri";
 import type { SkipIntroMode } from "../player/contract";
 import { useAsyncResource } from "../emby/useAsyncResource";
 import { ErrorNotice, Icon, PageHeader, useEscape } from "./shared";
@@ -44,6 +44,40 @@ const SKIP_INTRO_OPTIONS: Array<{ value: SkipIntroMode; label: string; title: st
   { value: "auto", label: "自动", title: "进入片头后自动跳到片头结束" },
 ];
 
+/** Track language presets; the empty value follows the video's default. */
+const LANGUAGE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: "", label: "默认（跟随视频）" },
+  { value: "chi,zh,zho", label: "中文" },
+  { value: "eng,en", label: "English" },
+  { value: "jpn,ja", label: "日本語" },
+  { value: "kor,ko", label: "한국어" },
+];
+
+/** Subtitle language presets; `off` disables subtitles. */
+const SUBTITLE_LANGUAGE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: "", label: "默认（跟随视频）" },
+  { value: "off", label: "关闭字幕" },
+  ...LANGUAGE_OPTIONS.slice(1),
+];
+
+/** Subtitle style applied to an item when its override is switched on. */
+const SUBTITLE_STYLE_DEFAULTS = {
+  fontSize: 48,
+  color: "#FFFFFF",
+  borderSize: 2,
+  backgroundColor: "#000000",
+  position: 90,
+} as const;
+
+/** Every item `null`: mpv's defaults and the user's mpv.conf stay authoritative. */
+const EMPTY_SUBTITLE_STYLE: SubtitleStyle = {
+  fontSize: null,
+  color: null,
+  borderSize: null,
+  backgroundColor: null,
+  position: null,
+};
+
 const PAGE_SIZE_OPTIONS: readonly number[] = [60, 120, 240];
 /** Shown in 关于; the player reads this exact file (see settings.rs). */
 const MPV_CONF_PATH = "%APPDATA%\\com.ember.emby-desktop\\mpv.conf";
@@ -56,6 +90,207 @@ function pageSizeOptionsFor(pageSize: number): readonly number[] {
   return PAGE_SIZE_OPTIONS.includes(current)
     ? PAGE_SIZE_OPTIONS
     : [...PAGE_SIZE_OPTIONS, current].sort((a, b) => a - b);
+}
+
+/**
+ * Keeps a stored value outside the presets (hand-edited settings.json)
+ * selectable instead of silently showing another option.
+ */
+function languageOptions(
+  presets: ReadonlyArray<{ value: string; label: string }>,
+  current: string,
+): ReadonlyArray<{ value: string; label: string }> {
+  return presets.some((option) => option.value === current)
+    ? presets
+    : [...presets, { value: current, label: `自定义（${current}）` }];
+}
+
+function formatSubtitleNumber(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+interface SubtitleRangeRowProps {
+  id: string;
+  label: string;
+  hint: string;
+  value: number | null;
+  fallback: number;
+  min: number;
+  max: number;
+  step: number;
+  busy: boolean;
+  onToggle: (enabled: boolean) => void;
+  onCommit: (value: number) => void;
+}
+
+/**
+ * One optional numeric subtitle value. The checkbox switches the override on
+ * and off; dragging only previews locally and the value is persisted when the
+ * gesture ends (native `change`), so a drag does not write settings per pixel.
+ */
+function SubtitleRangeRow({
+  id,
+  label,
+  hint,
+  value,
+  fallback,
+  min,
+  max,
+  step,
+  busy,
+  onToggle,
+  onCommit,
+}: SubtitleRangeRowProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const enabled = value !== null;
+  const shown = draft === null ? (value ?? fallback) : Number(draft);
+
+  const commit = useCallback(
+    (raw: string) => {
+      setDraft(null);
+      if (value === null) return;
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) return;
+      const next = Math.min(max, Math.max(min, Math.round(parsed / step) * step));
+      if (next !== value) onCommit(next);
+    },
+    [value, min, max, step, onCommit],
+  );
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return undefined;
+    const handleChange = () => commit(input.value);
+    input.addEventListener("change", handleChange);
+    return () => input.removeEventListener("change", handleChange);
+  }, [commit]);
+
+  return (
+    <div className="settings-row">
+      <label className="settings-row__text" htmlFor={id}>
+        <span className="settings-row__label">{label}</span>
+        <span className="settings-row__hint">{hint}</span>
+      </label>
+      <span className="settings-row__controls">
+        <label className="settings-override">
+          <input
+            type="checkbox"
+            checked={enabled}
+            disabled={busy}
+            aria-label={`自定义${label}`}
+            onChange={(event) => onToggle(event.target.checked)}
+          />
+          <span>自定义</span>
+        </label>
+        <input
+          ref={inputRef}
+          id={id}
+          type="range"
+          className="settings-range"
+          min={min}
+          max={max}
+          step={step}
+          value={shown}
+          disabled={busy || !enabled}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={() => setDraft(null)}
+        />
+        <span
+          className={`settings-range__value${enabled ? "" : " settings-range__value--default"}`}
+        >
+          {enabled ? formatSubtitleNumber(shown) : "默认"}
+        </span>
+      </span>
+    </div>
+  );
+}
+
+interface SubtitleColorRowProps {
+  id: string;
+  label: string;
+  hint: string;
+  value: string | null;
+  fallback: string;
+  busy: boolean;
+  onToggle: (enabled: boolean) => void;
+  onCommit: (value: string) => void;
+}
+
+/**
+ * One optional `#RRGGBB` subtitle color. The checkbox carries the
+ * "use mpv default" state, so a default never has to be faked as a color.
+ */
+function SubtitleColorRow({
+  id,
+  label,
+  hint,
+  value,
+  fallback,
+  busy,
+  onToggle,
+  onCommit,
+}: SubtitleColorRowProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const enabled = value !== null;
+  const shown = (draft ?? value ?? fallback).toUpperCase();
+
+  const commit = useCallback(
+    (raw: string) => {
+      setDraft(null);
+      if (value === null) return;
+      const next = raw.toUpperCase();
+      if (next !== value) onCommit(next);
+    },
+    [value, onCommit],
+  );
+
+  // React's onChange previews while the picker is open; the native `change`
+  // fires when the picker closes, which is when the color is persisted.
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return undefined;
+    const handleChange = () => commit(input.value);
+    input.addEventListener("change", handleChange);
+    return () => input.removeEventListener("change", handleChange);
+  }, [commit]);
+
+  return (
+    <div className="settings-row">
+      <label className="settings-row__text" htmlFor={id}>
+        <span className="settings-row__label">{label}</span>
+        <span className="settings-row__hint">{hint}</span>
+      </label>
+      <span className="settings-row__controls">
+        <label className="settings-override">
+          <input
+            type="checkbox"
+            checked={enabled}
+            disabled={busy}
+            aria-label={`自定义${label}`}
+            onChange={(event) => onToggle(event.target.checked)}
+          />
+          <span>自定义</span>
+        </label>
+        <input
+          ref={inputRef}
+          id={id}
+          type="color"
+          className="settings-color"
+          value={shown}
+          disabled={busy || !enabled}
+          onChange={(event) => setDraft(event.target.value.toUpperCase())}
+          onBlur={() => setDraft(null)}
+        />
+        <span
+          className={`settings-color__value${enabled ? "" : " settings-color__value--default"}`}
+        >
+          {enabled ? shown : "默认"}
+        </span>
+      </span>
+    </div>
+  );
 }
 
 export default function SettingsScreen({ views, onBack, onSettingsChange }: SettingsScreenProps) {
@@ -163,12 +398,36 @@ export default function SettingsScreen({ views, onBack, onSettingsChange }: Sett
   const loadError = load.error;
   const busy = loading || saving;
   const pageSizes = pageSizeOptionsFor(settings.pageSize);
+  const audioLanguageOptions = languageOptions(
+    LANGUAGE_OPTIONS,
+    settings.preferredAudioLanguage,
+  );
+  const subtitleLanguageOptions = languageOptions(
+    SUBTITLE_LANGUAGE_OPTIONS,
+    settings.preferredSubtitleLanguage,
+  );
 
   const update = (patch: Partial<AppSettings>) => {
     if (busy) return;
     const next = { ...settings, ...patch };
     setSettings(next);
     void persist(next);
+  };
+
+  const subtitleStyle = settings.subtitleStyle;
+  const subtitleStyleIsDefault =
+    subtitleStyle.fontSize === null &&
+    subtitleStyle.color === null &&
+    subtitleStyle.borderSize === null &&
+    subtitleStyle.backgroundColor === null &&
+    subtitleStyle.position === null;
+
+  const updateSubtitleStyle = (patch: Partial<SubtitleStyle>) => {
+    update({ subtitleStyle: { ...subtitleStyle, ...patch } });
+  };
+
+  const resetSubtitleStyle = () => {
+    update({ subtitleStyle: { ...EMPTY_SUBTITLE_STYLE } });
   };
 
   const selectedHomeIds = settings.homeViewIds ?? defaultHomeViewIds(views);
@@ -441,6 +700,209 @@ export default function SettingsScreen({ views, onBack, onSettingsChange }: Sett
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="settings-row">
+                <label className="settings-row__text" htmlFor="settings-preferred-audio">
+                  <span className="settings-row__label">首选音轨语言</span>
+                  <span className="settings-row__hint">
+                    播放时优先选择该语言的音轨；按条目记忆的轨道选择优先于此项，未匹配时保持播放器默认。下次播放生效。
+                  </span>
+                </label>
+                <select
+                  id="settings-preferred-audio"
+                  className="settings-select"
+                  value={settings.preferredAudioLanguage}
+                  disabled={busy}
+                  onChange={(event) => update({ preferredAudioLanguage: event.target.value })}
+                >
+                  {audioLanguageOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="settings-row">
+                <label className="settings-row__text" htmlFor="settings-preferred-subtitle">
+                  <span className="settings-row__label">首选字幕语言</span>
+                  <span className="settings-row__hint">
+                    播放时优先选择该语言的字幕；按条目记忆的轨道选择优先于此项，未匹配时保持播放器默认。下次播放生效。
+                  </span>
+                </label>
+                <select
+                  id="settings-preferred-subtitle"
+                  className="settings-select"
+                  value={settings.preferredSubtitleLanguage}
+                  disabled={busy}
+                  onChange={(event) => update({ preferredSubtitleLanguage: event.target.value })}
+                >
+                  {subtitleLanguageOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </section>
+
+          <section className="settings-section" aria-labelledby="settings-subtitle-title">
+            <h2 className="settings-section__title" id="settings-subtitle-title">
+              字幕样式
+            </h2>
+            <div className="settings-card">
+              <div className="settings-row">
+                <span className="settings-row__text">
+                  <span className="settings-row__label">自定义字幕样式</span>
+                  <span className="settings-row__hint">
+                    勾选要覆盖的项目，未勾选的项目跟随 mpv 默认（mpv.conf 中的设置优先）。仅作用于普通文本字幕，ASS 特效字幕保留自身样式；下次播放生效。
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  className="button button--secondary settings-subtitle__reset"
+                  disabled={busy || subtitleStyleIsDefault}
+                  onClick={resetSubtitleStyle}
+                >
+                  恢复默认
+                </button>
+              </div>
+
+              <SubtitleRangeRow
+                id="settings-subtitle-font-size"
+                label="字号"
+                hint="20–120"
+                value={subtitleStyle.fontSize}
+                fallback={SUBTITLE_STYLE_DEFAULTS.fontSize}
+                min={20}
+                max={120}
+                step={1}
+                busy={busy}
+                onToggle={(enabled) =>
+                  updateSubtitleStyle({
+                    fontSize: enabled ? SUBTITLE_STYLE_DEFAULTS.fontSize : null,
+                  })
+                }
+                onCommit={(fontSize) => updateSubtitleStyle({ fontSize })}
+              />
+
+              <SubtitleColorRow
+                id="settings-subtitle-color"
+                label="文字颜色"
+                hint="#RRGGBB，默认白色"
+                value={subtitleStyle.color}
+                fallback={SUBTITLE_STYLE_DEFAULTS.color}
+                busy={busy}
+                onToggle={(enabled) =>
+                  updateSubtitleStyle({ color: enabled ? SUBTITLE_STYLE_DEFAULTS.color : null })
+                }
+                onCommit={(color) => updateSubtitleStyle({ color })}
+              />
+
+              <SubtitleRangeRow
+                id="settings-subtitle-border-size"
+                label="描边宽度"
+                hint="0–10，步进 0.5"
+                value={subtitleStyle.borderSize}
+                fallback={SUBTITLE_STYLE_DEFAULTS.borderSize}
+                min={0}
+                max={10}
+                step={0.5}
+                busy={busy}
+                onToggle={(enabled) =>
+                  updateSubtitleStyle({
+                    borderSize: enabled ? SUBTITLE_STYLE_DEFAULTS.borderSize : null,
+                  })
+                }
+                onCommit={(borderSize) => updateSubtitleStyle({ borderSize })}
+              />
+
+              <SubtitleColorRow
+                id="settings-subtitle-background-color"
+                label="背景色"
+                hint="启用后显示背景框；不勾选即无背景"
+                value={subtitleStyle.backgroundColor}
+                fallback={SUBTITLE_STYLE_DEFAULTS.backgroundColor}
+                busy={busy}
+                onToggle={(enabled) =>
+                  updateSubtitleStyle({
+                    backgroundColor: enabled ? SUBTITLE_STYLE_DEFAULTS.backgroundColor : null,
+                  })
+                }
+                onCommit={(backgroundColor) => updateSubtitleStyle({ backgroundColor })}
+              />
+
+              <SubtitleRangeRow
+                id="settings-subtitle-position"
+                label="位置"
+                hint="0–100，100 为画面底部"
+                value={subtitleStyle.position}
+                fallback={SUBTITLE_STYLE_DEFAULTS.position}
+                min={0}
+                max={100}
+                step={1}
+                busy={busy}
+                onToggle={(enabled) =>
+                  updateSubtitleStyle({
+                    position: enabled ? SUBTITLE_STYLE_DEFAULTS.position : null,
+                  })
+                }
+                onCommit={(position) => updateSubtitleStyle({ position })}
+              />
+            </div>
+          </section>
+
+          <section className="settings-section" aria-labelledby="settings-window-title">
+            <h2 className="settings-section__title" id="settings-window-title">
+              窗口
+            </h2>
+            <div className="settings-card">
+              <div className="settings-row">
+                <span className="settings-row__text">
+                  <span className="settings-row__label" id="settings-always-on-top-label">
+                    窗口置顶
+                  </span>
+                  <span className="settings-row__hint">主窗口保持在其它窗口之上。</span>
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.alwaysOnTop}
+                  aria-labelledby="settings-always-on-top-label"
+                  disabled={busy}
+                  className={`settings-toggle${settings.alwaysOnTop ? " settings-toggle--on" : ""}`}
+                  onClick={() => update({ alwaysOnTop: !settings.alwaysOnTop })}
+                >
+                  <span className="settings-toggle__thumb" aria-hidden="true" />
+                  <span className="visually-hidden">{settings.alwaysOnTop ? "已开启" : "已关闭"}</span>
+                </button>
+              </div>
+
+              <div className="settings-row">
+                <span className="settings-row__text">
+                  <span className="settings-row__label" id="settings-minimize-to-tray-label">
+                    最小化到托盘
+                  </span>
+                  <span className="settings-row__hint">
+                    关闭主窗口时最小化到系统托盘，从托盘菜单退出。
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.minimizeToTray}
+                  aria-labelledby="settings-minimize-to-tray-label"
+                  disabled={busy}
+                  className={`settings-toggle${settings.minimizeToTray ? " settings-toggle--on" : ""}`}
+                  onClick={() => update({ minimizeToTray: !settings.minimizeToTray })}
+                >
+                  <span className="settings-toggle__thumb" aria-hidden="true" />
+                  <span className="visually-hidden">
+                    {settings.minimizeToTray ? "已开启" : "已关闭"}
+                  </span>
+                </button>
               </div>
             </div>
           </section>

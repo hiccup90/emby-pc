@@ -80,6 +80,18 @@ export async function invokePlayerSetTrack(kind: PlayerTrack["type"], id: number
   await invoke<void>("player_set_track", { kind, id });
 }
 
+export async function invokePlayerSetSpeed(speed: number): Promise<void> {
+  await invoke<void>("player_set_speed", { speed });
+}
+
+/** `seconds` is the absolute audio/subtitle delay within ±10 s. */
+export async function invokePlayerSetDelay(
+  kind: "audio" | "subtitle",
+  seconds: number,
+): Promise<void> {
+  await invoke<void>("player_set_delay", { kind, seconds });
+}
+
 export async function invokePlayerStop(): Promise<void> {
   await invoke<void>("player_stop");
 }

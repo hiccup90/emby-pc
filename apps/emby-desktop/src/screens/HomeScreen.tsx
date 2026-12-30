@@ -194,6 +194,8 @@ function HomeHeroSkeleton({ onRetry }: { onRetry?: () => void }) {
 export interface HomeScreenProps {
   /** Changes after delete/identify so every library row re-reads its items. */
   refreshKey?: number;
+  /** The app's single scroll pane; lazy rows observe it rather than the window. */
+  scrollRoot?: RefObject<HTMLElement | null>;
   /** Continue-watching items (server order, usually most recent first). */
   resume: EmbyLibraryItem[];
   resumeStatus: EmbyLoadStatus;
@@ -356,6 +358,7 @@ function HomeLibrarySection({
   view,
   userId,
   refreshKey,
+  scrollRoot,
   onOpen,
   onPlay,
   onSeeLibrary,
@@ -365,12 +368,37 @@ function HomeLibrarySection({
   view: EmbyView;
   userId: string;
   refreshKey: number;
+  scrollRoot?: RefObject<HTMLElement | null>;
   onOpen: (item: EmbyLibraryItem) => void;
   onPlay: (item: EmbyLibraryItem) => void;
   onSeeLibrary: (viewId: string) => void;
   onRowState: (viewId: string, state: HomeRowState) => void;
   userData: Record<string, UserDataPatch>;
 }) {
+  const sectionRef = useRef<HTMLElement>(null);
+  const [nearViewport, setNearViewport] = useState(false);
+
+  // Only the rows that approach the viewport are requested; the page scrolls
+  // inside `.app-content`, so that element (not the window) is the observer
+  // root, and the margin starts the read just before a row slides in.
+  useEffect(() => {
+    if (nearViewport) return undefined;
+    const node = sectionRef.current;
+    if (!node) return undefined;
+    if (typeof IntersectionObserver === "undefined") {
+      setNearViewport(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setNearViewport(true);
+      },
+      { root: scrollRoot?.current ?? null, rootMargin: "480px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [nearViewport, scrollRoot]);
+
   const resource = useAsyncResource(
     () => {
       const includeItemTypes = includeItemTypesForView(view);
@@ -381,12 +409,19 @@ function HomeLibrarySection({
         sortOrder: "Descending",
         limit: HOME_ROW_FETCH,
         ...(includeItemTypes ? { includeItemTypes } : {}),
+        // The row only ever shows one line of cards and never paginates, so
+        // the server does not need to count the whole library.
+        enableTotalRecordCount: false,
       }).then((page) => decorateItems(page.items));
     },
-    `home-library:${userId}:${view.id}:${HOME_ROW_FETCH}:${refreshKey}`,
+    // The cache key deliberately leaves out `refreshKey`: a delete/identify
+    // keeps the previous row on screen while it refreshes.
+    `home:${view.id}:${HOME_ROW_FETCH}`,
     {
-      enabled: Boolean(userId),
+      enabled: Boolean(userId) && nearViewport,
       fallbackError: `无法读取「${view.name}」的最近入库。`,
+      cache: true,
+      refreshKey,
     },
   );
   const items = resource.data ?? [];
@@ -405,7 +440,7 @@ function HomeLibrarySection({
   if (resource.status === "ready" && items.length === 0) return null;
 
   return (
-    <section className="home-hub" aria-label={`${view.name} 最近入库`}>
+    <section className="home-hub" aria-label={`${view.name} 最近入库`} ref={sectionRef}>
       <div className="hub__header">
         <div className="hub__heading">
           <h2 className="hub__title">{view.name}</h2>
@@ -430,7 +465,16 @@ function HomeLibrarySection({
           retryLabel="重试"
         />
       ) : (
-        <HomeLibraryGrid items={items} userData={userData} onOpen={onOpen} onPlay={onPlay} />
+        <>
+          <HomeLibraryGrid items={items} userData={userData} onOpen={onOpen} onPlay={onPlay} />
+          {resource.error && (
+            <ErrorNotice
+              message={`${resource.error} 当前显示上次的结果。`}
+              onRetry={resource.reload}
+              retryLabel="重试"
+            />
+          )}
+        </>
       )}
     </section>
   );
@@ -443,6 +487,7 @@ function HomeLibrarySection({
  */
 export default function HomeScreen({
   refreshKey = 0,
+  scrollRoot,
   resume,
   resumeStatus,
   resumeError,
@@ -530,6 +575,7 @@ export default function HomeScreen({
           view={view}
           userId={userId}
           refreshKey={refreshKey}
+          scrollRoot={scrollRoot}
           onOpen={onOpen}
           onPlay={onPlay}
           onSeeLibrary={onSeeLibrary}

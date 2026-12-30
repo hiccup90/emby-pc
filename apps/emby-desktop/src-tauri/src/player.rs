@@ -17,7 +17,7 @@ use emby_mpv::{
 use tauri::ipc::Channel;
 use tauri::{Manager, State};
 
-use crate::settings::{AppSettings, SettingsStore, VideoQuality};
+use crate::settings::{AppSettings, SettingsStore, SubtitleStyle, VideoQuality};
 use crate::video_window::VideoHost;
 
 /// Why a player command failed. The UI branches on this, never on the message:
@@ -108,6 +108,60 @@ const STATS_TIMEOUT: Duration = Duration::from_millis(800);
 struct SessionKey {
     /// Quality preset; maps to an mpv profile.
     quality: VideoQuality,
+    /// Subtitle appearance injected into the initial options.
+    subtitle_style: SubtitleStyle,
+}
+
+/// mpv options for the user's subtitle style, in a stable order. Only fields
+/// the user actually set are produced: an all-`None` style adds nothing, so
+/// the default session key stays identical to the pre-style one and no
+/// rebuild is triggered. These options are placed before the user's
+/// `mpv.conf`, which therefore still wins.
+///
+/// ASS handling: `sub-ass-override` is left at mpv's default `scale`, which
+/// applies the style overrides selectively and non-destructively and keeps
+/// ASS effects; only `force`/`strip` would break them. A background colour
+/// needs a box behind the text; mpv's default `outline-and-shadow` uses
+/// `sub-back-color` as the shadow colour, so `background-box` is switched on
+/// only when a background colour is set (mpv 0.40 has no
+/// `sub-border-style=background` value).
+fn subtitle_style_options(style: &SubtitleStyle) -> Vec<MpvOption> {
+    fn option(name: &str, value: String) -> MpvOption {
+        MpvOption {
+            name: name.to_string(),
+            value,
+        }
+    }
+    let number = |value: Option<f64>| {
+        value
+            .filter(|value| value.is_finite())
+            .map(|value| format!("{value}"))
+    };
+    let color = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let mut options = Vec::new();
+    if let Some(value) = number(style.font_size) {
+        options.push(option("sub-font-size", value));
+    }
+    if let Some(value) = color(&style.color) {
+        options.push(option("sub-color", value));
+    }
+    if let Some(value) = number(style.border_size) {
+        options.push(option("sub-border-size", value));
+    }
+    if let Some(value) = color(&style.background_color) {
+        options.push(option("sub-back-color", value));
+        options.push(option("sub-border-style", "background-box".to_string()));
+    }
+    if let Some(value) = number(style.position) {
+        options.push(option("sub-pos", value));
+    }
+    options
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -240,13 +294,20 @@ impl PlayerService {
         // Only the session-level part of the settings matters here. Page size
         // and autoplay are read per request and must not interrupt playback.
         let _transition = self.lock_transition();
-        let quality_changed = {
+        let options_changed = {
             let slot = self.lock_session();
             let live = self.lock_session_key().clone();
-            slot.is_some() && live.is_some_and(|live| live.quality != settings.video_quality)
+            slot.is_some()
+                && live.is_some_and(|live| {
+                    live.quality != settings.video_quality
+                        || live.subtitle_style != settings.subtitle_style
+                })
         };
-        if quality_changed {
-            self.rebuild_session_locked(&format!("quality changed to {:?}", settings.video_quality));
+        if options_changed {
+            self.rebuild_session_locked(&format!(
+                "player options changed (quality={:?}, subtitle style={:?})",
+                settings.video_quality, settings.subtitle_style
+            ));
         }
         Ok(settings)
     }
@@ -334,12 +395,16 @@ impl PlayerService {
             .check_api_version()
             .map_err(|err| PlayerCommandError::from_mpv("player_open", err))?;
         let desired = *self.lock_desired();
+        let settings = self.current_settings();
         eprintln!("[player] creating mpv session (quality={:?})", key.quality);
+        // Subtitle style first, then the user's mpv.conf: later options win.
+        let mut extra_options = subtitle_style_options(&settings.subtitle_style);
+        extra_options.extend(self.user_options());
         let config = SessionConfig {
             host_hwnd: host.hwnd(),
             log_path: self.log_path.clone(),
             profile: key.quality.mpv_profile().map(str::to_string),
-            extra_options: self.user_options(),
+            extra_options,
             volume: desired.volume,
             muted: desired.muted,
         };
@@ -403,8 +468,10 @@ impl PlayerService {
         let start_seconds = request.start_seconds.filter(|s| s.is_finite() && *s > 0.0);
         // Read settings before taking the session lock so a slow disk cannot
         // block player controls; the quality preset only matters when spawning.
+        let settings = self.current_settings();
         let key = SessionKey {
-            quality: self.current_settings().video_quality,
+            quality: settings.video_quality,
+            subtitle_style: settings.subtitle_style,
         };
         let open_generation;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -440,7 +507,7 @@ impl PlayerService {
                     // mutex still excludes opens until the host is released.
                     running.retire();
                     eprintln!(
-                        "[player] open: recreating the mpv session for the requested quality"
+                        "[player] open: recreating the mpv session for the requested options"
                     );
                     if !running.shutdown(SHUTDOWN_TIMEOUT) {
                         eprintln!(
@@ -462,6 +529,8 @@ impl PlayerService {
                 .send(PlayerCommand::Open {
                     url: url.clone(),
                     start_seconds,
+                    subtitles: request.subtitles,
+                    speed: request.speed,
                     cancel: Some(Arc::clone(&cancel)),
                     reply: Some(reply_tx),
                 });
@@ -604,6 +673,55 @@ impl PlayerService {
             ));
         };
         self.dispatch("player_set_track", PlayerCommand::SetTrack { kind, id })
+    }
+
+    /// Change the session playback speed. Rejected outside 0.5..=3 so a
+    /// malformed caller cannot put mpv into an unusable speed.
+    pub fn set_speed(&self, speed: f64) -> Result<(), PlayerCommandError> {
+        if !speed.is_finite() || !(emby_mpv::state::SPEED_MIN..=emby_mpv::state::SPEED_MAX).contains(&speed)
+        {
+            return Err(player_error(
+                PlayerErrorReason::InvalidInput,
+                format!(
+                    "player_set_speed: speed {speed} is outside {}..={}",
+                    emby_mpv::state::SPEED_MIN,
+                    emby_mpv::state::SPEED_MAX
+                ),
+            ));
+        }
+        self.dispatch("player_set_speed", PlayerCommand::SetSpeed(speed))
+    }
+
+    /// Shift the audio or subtitle delay in seconds, within ±10 s.
+    pub fn set_delay(&self, kind: &str, seconds: f64) -> Result<(), PlayerCommandError> {
+        let kind = match kind.trim() {
+            "subtitle" => TrackKind::Subtitle,
+            "audio" => TrackKind::Audio,
+            other => {
+                return Err(player_error(
+                    PlayerErrorReason::InvalidInput,
+                    format!(
+                        "player_set_delay: unknown kind {other:?} (expected \"subtitle\" or \"audio\")"
+                    ),
+                ))
+            }
+        };
+        if !seconds.is_finite()
+            || !(emby_mpv::state::DELAY_MIN..=emby_mpv::state::DELAY_MAX).contains(&seconds)
+        {
+            return Err(player_error(
+                PlayerErrorReason::InvalidInput,
+                format!(
+                    "player_set_delay: delay {seconds} is outside {}..={}",
+                    emby_mpv::state::DELAY_MIN,
+                    emby_mpv::state::DELAY_MAX
+                ),
+            ));
+        }
+        self.dispatch(
+            "player_set_delay",
+            PlayerCommand::SetDelay { kind, seconds },
+        )
     }
 
     pub fn stop(&self) -> Result<(), PlayerCommandError> {
@@ -933,6 +1051,23 @@ pub fn player_set_track(
 }
 
 #[tauri::command]
+pub fn player_set_speed(
+    speed: f64,
+    state: State<'_, PlayerService>,
+) -> Result<(), PlayerCommandError> {
+    state.set_speed(speed)
+}
+
+#[tauri::command]
+pub fn player_set_delay(
+    kind: String,
+    seconds: f64,
+    state: State<'_, PlayerService>,
+) -> Result<(), PlayerCommandError> {
+    state.set_delay(&kind, seconds)
+}
+
+#[tauri::command]
 pub fn player_stop(state: State<'_, PlayerService>) -> Result<(), PlayerCommandError> {
     state.stop()
 }
@@ -989,4 +1124,51 @@ pub fn player_set_cursor_hidden(app: tauri::AppHandle, hidden: bool) -> Result<(
                 format!("player_set_cursor_hidden: {err}"),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subtitle_style_options;
+    use crate::settings::SubtitleStyle;
+
+    fn pairs(style: &SubtitleStyle) -> Vec<(String, String)> {
+        subtitle_style_options(style)
+            .into_iter()
+            .map(|option| (option.name, option.value))
+            .collect()
+    }
+
+    #[test]
+    fn empty_subtitle_style_adds_no_options_so_no_rebuild_is_triggered() {
+        assert!(pairs(&SubtitleStyle::default()).is_empty());
+    }
+
+    #[test]
+    fn subtitle_style_maps_only_set_fields_and_switches_to_a_background_box() {
+        let style = SubtitleStyle {
+            font_size: Some(48.0),
+            color: Some("#FFFFFFFF".to_string()),
+            border_size: Some(2.0),
+            background_color: Some("#00000080".to_string()),
+            position: Some(90.0),
+        };
+        assert_eq!(
+            pairs(&style),
+            vec![
+                ("sub-font-size".to_string(), "48".to_string()),
+                ("sub-color".to_string(), "#FFFFFFFF".to_string()),
+                ("sub-border-size".to_string(), "2".to_string()),
+                ("sub-back-color".to_string(), "#00000080".to_string()),
+                ("sub-border-style".to_string(), "background-box".to_string()),
+                ("sub-pos".to_string(), "90".to_string()),
+            ]
+        );
+
+        let without_background = SubtitleStyle {
+            background_color: None,
+            ..style
+        };
+        let names: Vec<String> = pairs(&without_background).into_iter().map(|(name, _)| name).collect();
+        assert!(!names.iter().any(|name| name == "sub-border-style"));
+    }
 }

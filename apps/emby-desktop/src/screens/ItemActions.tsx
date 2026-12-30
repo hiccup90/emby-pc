@@ -111,16 +111,25 @@ function closeOnOutside(
 
 export function ItemContextMenu({
   menu,
+  played,
+  favorite,
   canIdentify,
   onClose,
   onStartSelection,
+  onSetPlayed,
+  onSetFavorite,
   onDelete,
   onIdentify,
 }: {
   menu: ItemMenuState;
+  /** Current user state, read from the shared session patch map. */
+  played: boolean;
+  favorite: boolean;
   canIdentify: boolean;
   onClose: () => void;
   onStartSelection: (item: EmbyLibraryItem) => void;
+  onSetPlayed: (item: EmbyLibraryItem, played: boolean) => void;
+  onSetFavorite: (item: EmbyLibraryItem, favorite: boolean) => void;
   onDelete: (item: EmbyLibraryItem) => void;
   onIdentify: (item: EmbyLibraryItem) => void;
 }) {
@@ -128,7 +137,10 @@ export function ItemContextMenu({
   closeOnOutside(ref, onClose);
 
   const width = 188;
-  const height = canIdentify ? 148 : 108;
+  // Rows are 38px tall with a 2px gap, plus 6px padding on each side; the row
+  // count follows the actions offered for this item.
+  const rows = 4 + (canIdentify ? 1 : 0);
+  const height = rows * 40 + 12;
   const left = Math.max(8, Math.min(menu.x, window.innerWidth - width - 8));
   const top = Math.max(8, Math.min(menu.y, window.innerHeight - height - 8));
 
@@ -150,6 +162,24 @@ export function ItemContextMenu({
       >
         <Icon name="select" size={16} />
         多选
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className="item-menu__item"
+        onClick={() => onSetPlayed(menu.item, !played)}
+      >
+        <Icon name="check" size={16} />
+        {played ? "标记为未看" : "标记为已看"}
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        className="item-menu__item"
+        onClick={() => onSetFavorite(menu.item, !favorite)}
+      >
+        <Icon name="heart" size={16} />
+        {favorite ? "取消收藏" : "收藏"}
       </button>
       {canIdentify && (
         <button

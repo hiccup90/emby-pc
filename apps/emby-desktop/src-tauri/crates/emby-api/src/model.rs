@@ -42,6 +42,9 @@ pub struct EmbyUserData {
     /// The signed-in user's favorite mark (Emby's `UserData.IsFavorite`).
     pub favorite: bool,
     pub unplayed_item_count: Option<i32>,
+    /// ISO 8601 time the user last played the item (`LastPlayedDate`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_played_date: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -175,6 +178,39 @@ pub struct EmbyPlaybackTarget {
     /// chapter/intro markers.
     #[serde(default)]
     pub chapters: Vec<EmbyChapter>,
+    /// "DirectPlay" or "DirectStream": how the server delivers the URL.
+    pub play_method: String,
+    /// Server base URL and user the target was resolved for. Used to keep
+    /// stopped reports for the same session; never a token.
+    pub server_url: String,
+    pub user_id: String,
+    /// Subtitle streams of the selected source. Only external ones carry a
+    /// loadable URL; embedded subtitles are played from the container by mpv.
+    #[serde(default)]
+    pub subtitle_streams: Vec<EmbySubtitleStream>,
+}
+
+/// One subtitle stream of the selected media source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbySubtitleStream {
+    pub index: i32,
+    /// Absolute URL when the stream can be loaded on its own; `None` keeps the
+    /// stream in the list (the player skips entries without a URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub codec: Option<String>,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub display_title: Option<String>,
+    pub is_default: bool,
+    pub is_forced: bool,
+    /// A sidecar file rather than a track inside the container.
+    pub is_external: bool,
+    /// Emby `IsTextSubtitleStream`: text subtitles can be delivered as files.
+    pub is_text: bool,
+    /// Emby `DeliveryMethod`: `External`, `Embed` or `Encode`.
+    pub delivery_method: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -201,6 +237,16 @@ pub struct EmbyItemsRequest {
     pub filters: Option<String>,
     /// Comma-separated genre names (the Genres query parameter).
     pub genres: Option<String>,
+    /// Comma-separated genre ids (`GenreIds`).
+    pub genre_ids: Option<String>,
+    /// Comma-separated tag ids (`TagIds`).
+    pub tag_ids: Option<String>,
+    /// Comma-separated years (`Years`).
+    pub years: Option<String>,
+    /// Comma-separated official ratings (`OfficialRatings`).
+    pub official_ratings: Option<String>,
+    /// Emby `EnableTotalRecordCount`; `None` omits the parameter.
+    pub enable_total_record_count: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -227,6 +273,12 @@ pub struct EmbyReportRequest {
     pub muted: bool,
     /// `start` | `progress` | `pause` | `unpause` | `seek` | `stop` | `ended`
     pub event: String,
+    /// `DirectPlay` | `DirectStream` | `Transcode`; defaults to `DirectStream`.
+    pub play_method: Option<String>,
+    /// Emby stream index; `-1` for subtitles means "off".
+    pub audio_stream_index: Option<i32>,
+    pub subtitle_stream_index: Option<i32>,
+    pub playback_rate: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -258,6 +310,32 @@ pub struct EmbyApplyRemoteSearchRequest {
     pub item_id: String,
     pub result: serde_json::Value,
     pub replace_all_images: bool,
+}
+
+/// One selectable library filter value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbyFilterOption {
+    pub id: String,
+    pub name: String,
+}
+
+/// Filter values of one library scope (`emby_library_filters`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EmbyLibraryFilters {
+    pub genres: Vec<EmbyFilterOption>,
+    pub tags: Vec<EmbyFilterOption>,
+    pub years: Vec<EmbyFilterOption>,
+    pub official_ratings: Vec<EmbyFilterOption>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EmbyLibraryFiltersRequest {
+    pub parent_id: Option<String>,
+    /// Comma-separated Emby item types, e.g. `Movie` or `Movie,Series`.
+    pub include_item_types: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -354,12 +432,18 @@ pub(crate) struct RawMediaStream {
     pub language: Option<String>,
     pub title: Option<String>,
     pub display_title: Option<String>,
+    pub display_language: Option<String>,
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub channels: Option<i32>,
     pub is_default: Option<bool>,
     pub is_forced: Option<bool>,
     pub is_external: Option<bool>,
+    pub is_text_subtitle_stream: Option<bool>,
+    pub is_external_url: Option<bool>,
+    pub delivery_method: Option<String>,
+    pub delivery_url: Option<String>,
+    pub format: Option<String>,
 }
 
 /// Deserializes an optional field and falls back to `None` when its JSON has
@@ -400,6 +484,8 @@ pub(crate) struct RawUserData {
     /// Emby serializes the favorite flag as `IsFavorite` (UserItemDataDto).
     pub is_favorite: Option<bool>,
     pub unplayed_item_count: Option<i32>,
+    /// ISO 8601 timestamp, used to discard stale queued stopped reports.
+    pub last_played_date: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -444,6 +530,18 @@ pub(crate) struct RawMediaSource {
     pub id: Option<String>,
     pub direct_stream_url: Option<String>,
     pub play_session_id: Option<String>,
+    pub supports_direct_play: Option<bool>,
+    pub supports_direct_stream: Option<bool>,
+    pub supports_transcoding: Option<bool>,
+    pub transcoding_url: Option<String>,
+    pub protocol: Option<String>,
+    pub is_remote: Option<bool>,
+    pub default_audio_stream_index: Option<i32>,
+    pub default_subtitle_stream_index: Option<i32>,
+    pub run_time_ticks: Option<i64>,
+    pub container: Option<String>,
+    /// Used as the `Tag` query value of the direct stream URL.
+    pub etag: Option<String>,
     #[serde(deserialize_with = "lenient_list")]
     pub media_streams: Option<Vec<RawMediaStream>>,
     #[serde(deserialize_with = "lenient_list")]
@@ -459,6 +557,7 @@ impl From<RawUserData> for EmbyUserData {
             // not favorited instead of failing the whole item.
             favorite: raw.is_favorite.unwrap_or(false),
             unplayed_item_count: raw.unplayed_item_count,
+            last_played_date: trim_optional(raw.last_played_date),
         }
     }
 }
@@ -636,21 +735,83 @@ impl RawItemsResponse {
     }
 }
 
-/// Picks the media source to play:
-/// 1. the first source that already has a `DirectStreamUrl` (server-built URL),
-/// 2. otherwise the first source that has an `Id` (fallback stream URL).
+/// Picks the media source to play.
 ///
-/// `None` means the item needs transcoding, which this client does not do.
+/// Only sources Emby marks as directly playable (`SupportsDirectPlay` or
+/// `SupportsDirectStream`) are eligible; a source with neither must not be
+/// turned into a static stream URL. Preference follows Emby web: a non-remote
+/// direct-play source, then direct stream, then a remote direct-play source.
+///
+/// `None` means every source needs transcoding, which this client does not do.
 pub(crate) fn pick_playback_source(info: &RawPlaybackInfo) -> Option<&RawMediaSource> {
     let sources = info.media_sources.as_deref().unwrap_or_default();
     sources
         .iter()
-        .find(|source| non_empty(source.direct_stream_url.as_deref()))
+        .find(|source| supports_direct_play(source) && !source.is_remote.unwrap_or(false))
         .or_else(|| {
             sources
                 .iter()
-                .find(|source| non_empty(source.id.as_deref()))
+                .find(|source| supports_direct_stream(source))
         })
+        .or_else(|| sources.iter().find(|source| supports_direct_play(source)))
+}
+
+pub(crate) fn supports_direct_play(source: &RawMediaSource) -> bool {
+    source.supports_direct_play == Some(true)
+}
+
+pub(crate) fn supports_direct_stream(source: &RawMediaSource) -> bool {
+    source.supports_direct_stream == Some(true)
+}
+
+/// `PlayMethod` reported for the chosen source: Emby web reports DirectPlay
+/// when the source supports direct play, otherwise DirectStream.
+pub(crate) fn play_method(source: &RawMediaSource) -> &'static str {
+    if supports_direct_play(source) {
+        "DirectPlay"
+    } else {
+        "DirectStream"
+    }
+}
+
+/// Maps one filter endpoint response (`/Genres`, `/Tags`, `/Years`,
+/// `/OfficialRatings`) to options. Emby returns `{ Items: [{ Id, Name }] }`;
+/// a bare array, plain strings and name-only entries are accepted too (official
+/// ratings often carry only `Name`).
+pub(crate) fn parse_filter_options(value: &serde_json::Value) -> Vec<EmbyFilterOption> {
+    let items = match value {
+        serde_json::Value::Array(items) => items.as_slice(),
+        _ => value
+            .get("Items")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
+    };
+    items.iter().filter_map(filter_option).collect()
+}
+
+fn filter_option(item: &serde_json::Value) -> Option<EmbyFilterOption> {
+    let (id, name) = match item {
+        serde_json::Value::String(name) => (None, trim_optional(Some(name.clone()))),
+        serde_json::Value::Object(fields) => (
+            filter_field(fields.get("Id")),
+            filter_field(fields.get("Name")),
+        ),
+        _ => return None,
+    };
+    let name = name.or_else(|| id.clone())?;
+    Some(EmbyFilterOption {
+        id: id.unwrap_or_else(|| name.clone()),
+        name,
+    })
+}
+
+fn filter_field(value: Option<&serde_json::Value>) -> Option<String> {
+    match value? {
+        serde_json::Value::String(text) => trim_optional(Some(text.clone())),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
 }
 
 pub(crate) fn non_empty(value: Option<&str>) -> bool {
@@ -661,4 +822,107 @@ fn trim_optional(value: Option<String>) -> Option<String> {
     value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(id: &str, direct_play: bool, direct_stream: bool, remote: bool) -> RawMediaSource {
+        RawMediaSource {
+            id: Some(id.to_string()),
+            direct_stream_url: Some(format!("/Videos/{id}/stream")),
+            supports_direct_play: Some(direct_play),
+            supports_direct_stream: Some(direct_stream),
+            is_remote: Some(remote),
+            ..Default::default()
+        }
+    }
+
+    fn pick(sources: Vec<RawMediaSource>) -> Option<String> {
+        let info = RawPlaybackInfo {
+            media_sources: Some(sources),
+            ..Default::default()
+        };
+        pick_playback_source(&info).and_then(|source| source.id.clone())
+    }
+
+    #[test]
+    fn only_directly_playable_sources_are_picked() {
+        // A source with neither flag is not playable, even with a URL and Id.
+        let unplayable = source("transcode", false, false, false);
+        assert_eq!(pick(vec![unplayable]), None);
+    }
+
+    #[test]
+    fn prefers_non_remote_direct_play_then_direct_stream() {
+        let remote_play = source("remote-play", true, false, true);
+        let local_play = source("local-play", true, true, false);
+        let stream = source("stream", false, true, false);
+        assert_eq!(
+            pick(vec![
+                source("remote-play", true, false, true),
+                local_play
+            ]),
+            Some("local-play".to_string())
+        );
+        // Direct stream is preferred over a remote direct-play source.
+        assert_eq!(
+            pick(vec![remote_play, stream]),
+            Some("stream".to_string())
+        );
+    }
+
+    #[test]
+    fn play_method_follows_supports_direct_play() {
+        assert_eq!(
+            play_method(&source("play", true, true, false)),
+            "DirectPlay"
+        );
+        assert_eq!(
+            play_method(&source("stream", false, true, false)),
+            "DirectStream"
+        );
+    }
+
+    #[test]
+    fn parses_filter_options_from_query_result_and_name_only_items() {
+        let value = serde_json::json!({
+            "Items": [
+                { "Id": "12", "Name": "Drama" },
+                { "Name": "PG-13" },
+                { "Id": 2024 },
+                "Comedy",
+                { "Name": "  " }
+            ],
+            "TotalRecordCount": 5
+        });
+        assert_eq!(
+            parse_filter_options(&value),
+            vec![
+                EmbyFilterOption {
+                    id: "12".to_string(),
+                    name: "Drama".to_string()
+                },
+                EmbyFilterOption {
+                    id: "PG-13".to_string(),
+                    name: "PG-13".to_string()
+                },
+                EmbyFilterOption {
+                    id: "2024".to_string(),
+                    name: "2024".to_string()
+                },
+                EmbyFilterOption {
+                    id: "Comedy".to_string(),
+                    name: "Comedy".to_string()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_filter_options_from_bare_array() {
+        let value = serde_json::json!([{ "Id": "1", "Name": "Action" }]);
+        assert_eq!(parse_filter_options(&value).len(), 1);
+    }
 }

@@ -6,6 +6,8 @@ import { useAsyncResource } from "./useAsyncResource";
 
 /** Debounce used by the search box before a request is sent. */
 const SEARCH_DEBOUNCE_MS = 250;
+/** A recent query's first page is reused for this long before revalidating. */
+const SEARCH_CACHE_MAX_AGE_MS = 30_000;
 /** The search screen shows one flat result page. */
 const SEARCH_LIMIT = 60;
 const SEARCH_ITEM_TYPES = "Movie,Series,Episode";
@@ -40,6 +42,8 @@ export interface EmbySearchController {
   error: string | null;
   /** The field has pending input or a request is in flight. */
   pending: boolean;
+  /** Cached results are on screen while the same query refreshes. */
+  revalidating: boolean;
   reload: () => void;
 }
 
@@ -83,8 +87,16 @@ export function useSearch(options: UseSearchOptions = {}): EmbySearchController 
       const items = await decorateItems(page.items);
       return { items, totalItems: page.totalRecordCount };
     },
-    `search:${debouncedQuery}:${refreshKey}`,
-    { enabled: Boolean(debouncedQuery), fallbackError: "搜索失败，请稍后重试。" },
+    // The cache key is the query alone; `refreshKey` only forces a refresh so
+    // coming back to a recent search still paints its cached hits first.
+    `search:${debouncedQuery}`,
+    {
+      enabled: Boolean(debouncedQuery),
+      fallbackError: "搜索失败，请稍后重试。",
+      cache: true,
+      cacheMaxAgeMs: SEARCH_CACHE_MAX_AGE_MS,
+      refreshKey,
+    },
   );
 
   return {
@@ -96,6 +108,7 @@ export function useSearch(options: UseSearchOptions = {}): EmbySearchController 
     status: resource.status,
     error: resource.error,
     pending: resource.status === "loading" || query.trim() !== debouncedQuery,
+    revalidating: resource.revalidating,
     reload: resource.reload,
   };
 }

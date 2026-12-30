@@ -16,14 +16,15 @@ use crate::auth::{authorization_header, CLIENT_NAME, CLIENT_VERSION};
 use crate::clean;
 use crate::error::{ApiError, ApiErrorKind, ApiResult};
 use crate::model::{
-    chapters_from_raw, pick_playback_source, EmbyApplyRemoteSearchRequest, EmbyChapter,
-    EmbyImageRequest, EmbyItem, EmbyItemsPage, EmbyItemsRequest, EmbyPlaybackRequest,
-    EmbyPlaybackTarget, EmbyRemoteSearchRequest, EmbyReportRequest, EmbyView, RawAuthResponse,
-    RawChapter, RawItem, RawItemsResponse, RawPlaybackInfo, RawPublicSystemInfo,
-    DEFAULT_IMAGE_WIDTH,
+    chapters_from_raw, non_empty, parse_filter_options, pick_playback_source, play_method,
+    EmbyApplyRemoteSearchRequest, EmbyChapter, EmbyFilterOption, EmbyImageRequest, EmbyItem,
+    EmbyItemsPage, EmbyItemsRequest, EmbyLibraryFilters, EmbyLibraryFiltersRequest,
+    EmbyPlaybackRequest, EmbyPlaybackTarget, EmbyRemoteSearchRequest, EmbyReportRequest,
+    EmbySubtitleStream, EmbyView, RawAuthResponse, RawChapter, RawItem, RawItemsResponse,
+    RawMediaSource, RawMediaStream, RawPlaybackInfo, RawPublicSystemInfo, DEFAULT_IMAGE_WIDTH,
 };
 use crate::report::{ReportBody, ReportEvent};
-use crate::ticks::ticks_to_seconds;
+use crate::ticks::{seconds_to_ticks, ticks_to_seconds};
 use crate::url::{absolutize, build_url, redact_url, same_origin, with_api_key};
 
 /// Timeout for normal API requests.
@@ -34,6 +35,10 @@ pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(20);
 /// UI waiting on a slow or unreachable server; the local session is dropped
 /// regardless.
 pub const LOGOUT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Requested maximum streaming/static bitrate. mpv plays local files directly,
+/// so the cap is only there to keep Emby from deciding to transcode.
+const MAX_STREAMING_BITRATE: u32 = 200_000_000;
 
 /// Fields requested for item lists/details. The frontend contract depends on
 /// these (`userData`, `imageTags`, `primaryImageAspectRatio`, ...).
@@ -269,47 +274,10 @@ impl EmbyClient {
         req: &EmbyItemsRequest,
     ) -> ApiResult<EmbyItemsPage> {
         let _token = self.token()?;
-
-        let mut query: Vec<(&str, String)> = vec![
-            ("Fields", ITEM_FIELDS.to_string()),
-            ("EnableUserData", "true".to_string()),
-            // Thumb is the image the thumbnail view prefers. Without asking
-            // for it Emby leaves ImageTags.Thumb out of the response, so every
-            // landscape card had to fall back to a poster.
-            ("EnableImageTypes", "Primary,Thumb,Backdrop".to_string()),
-            ("ImageTypeLimit", "1".to_string()),
-            ("Recursive", req.recursive.unwrap_or(true).to_string()),
-            (
-                "SortBy",
-                clean(req.sort_by.as_deref()).unwrap_or_else(|| "SortName".to_string()),
-            ),
-            ("SortOrder", sort_order(req.sort_order.as_deref()).to_string()),
-        ];
-        if let Some(parent) = clean(req.parent_id.as_deref()) {
-            query.push(("ParentId", parent));
-        }
-        if let Some(types) = clean(req.include_item_types.as_deref()) {
-            query.push(("IncludeItemTypes", types));
-        }
-        if let Some(term) = clean(req.search_term.as_deref()) {
-            query.push(("SearchTerm", term));
-        }
-        if let Some(filters) = clean(req.filters.as_deref()) {
-            query.push(("Filters", filters));
-        }
-        if let Some(genres) = clean(req.genres.as_deref()) {
-            query.push(("Genres", genres));
-        }
-        if let Some(start_index) = req.start_index {
-            query.push(("StartIndex", start_index.to_string()));
-        }
-        if let Some(limit) = req.limit.filter(|limit| *limit > 0) {
-            query.push(("Limit", limit.to_string()));
-        }
-
+        let query = items_query(req);
         let pairs: Vec<(&str, &str)> = query
             .iter()
-            .map(|(key, value)| (*key, value.as_str()))
+            .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
         let url = self.endpoint(&["Users", user_id, "Items"], &pairs)?;
         let body = self
@@ -317,6 +285,74 @@ impl EmbyClient {
             .await?;
         let raw: RawItemsResponse = parse_json(&body, "媒体库条目列表")?;
         Ok(raw.into_page())
+    }
+
+    /// Values of the filter dropdowns of one library scope.
+    ///
+    /// Emby 4.x exposes these as separate endpoints (`/Genres`, `/Tags`,
+    /// `/Years`, `/OfficialRatings`), not through `/Items/Filters`. A server
+    /// that does not implement one of them (404/405/501) yields an empty list
+    /// for that dropdown and the others still load.
+    pub async fn library_filters(
+        &self,
+        user_id: &str,
+        req: &EmbyLibraryFiltersRequest,
+    ) -> ApiResult<EmbyLibraryFilters> {
+        let _token = self.token()?;
+        let mut filters = EmbyLibraryFilters::default();
+        for (endpoint, order) in [
+            ("Genres", "Ascending"),
+            ("Tags", "Ascending"),
+            ("Years", "Descending"),
+            ("OfficialRatings", "Ascending"),
+        ] {
+            let options = self.filter_options(user_id, endpoint, order, req).await?;
+            match endpoint {
+                "Genres" => filters.genres = options,
+                "Tags" => filters.tags = options,
+                "Years" => filters.years = options,
+                _ => filters.official_ratings = options,
+            }
+        }
+        Ok(filters)
+    }
+
+    async fn filter_options(
+        &self,
+        user_id: &str,
+        endpoint: &str,
+        order: &str,
+        req: &EmbyLibraryFiltersRequest,
+    ) -> ApiResult<Vec<EmbyFilterOption>> {
+        let mut query: Vec<(&str, String)> = vec![
+            ("UserId", user_id.to_string()),
+            ("Recursive", "true".to_string()),
+            ("EnableImages", "false".to_string()),
+            ("EnableUserData", "false".to_string()),
+            ("SortBy", "SortName".to_string()),
+            ("SortOrder", order.to_string()),
+        ];
+        if let Some(types) = clean(req.include_item_types.as_deref()) {
+            query.push(("IncludeItemTypes", types));
+        }
+        if let Some(parent) = clean(req.parent_id.as_deref()) {
+            query.push(("ParentId", parent));
+        }
+        let pairs: Vec<(&str, &str)> = query
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect();
+        let url = self.endpoint(&[endpoint], &pairs)?;
+        let body = match self
+            .send(self.request(Method::GET, &url), DEFAULT_TIMEOUT, &url)
+            .await
+        {
+            Ok(body) => body,
+            Err(err) if unsupported_filter_endpoint(&err) => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
+        let value: serde_json::Value = parse_json(&body, "筛选项")?;
+        Ok(parse_filter_options(&value))
     }
 
     /// Continue-watching list (`GET /Users/{id}/Items/Resume`).
@@ -601,13 +637,17 @@ impl EmbyClient {
     ///
     /// 1. The item is read first: it carries the saved position and, before
     ///    `PlaybackInfo` can replace them, the chapters (see step 4).
-    /// 2. `PlaybackInfo` is requested with a `DeviceProfile` and transcoding
-    ///    disabled.
-    /// 3. The first source with a `DirectStreamUrl` wins; otherwise the
-    ///    `/Videos/{id}/stream?static=true` fallback is built.
+    /// 2. `PlaybackInfo` is requested with a `DeviceProfile`, direct play/stream
+    ///    enabled and transcoding disabled; the saved position is the
+    ///    `StartTimeTicks` so the server prepares the same spot.
+    /// 3. Only sources Emby marks as directly playable are eligible (see
+    ///    [`pick_playback_source`]). The URL is the source's `DirectStreamUrl`,
+    ///    or Emby web's static stream URL (`/Videos/{id}/stream.{container}`)
+    ///    when the server sends no URL. The `PlayMethod` comes from the source.
     /// 4. Chapters come from the media source, or from the item read when the
     ///    source list lost its intro markers (`playback_chapters`). The URL is
     ///    made absolute; only same-origin streams get the Emby `api_key`.
+    /// 5. Subtitle streams of the source are returned with their loadable URL.
     pub async fn playback_target(
         &self,
         user_id: &str,
@@ -634,9 +674,11 @@ impl EmbyClient {
         };
 
         let url = self.endpoint(&["Items", &item_id, "PlaybackInfo"], &[("UserId", user_id)])?;
+        let start_ticks = seconds_to_ticks(start_seconds);
         let payload = json!({
             "UserId": user_id,
-            "StartTimeTicks": 0,
+            "StartTimeTicks": start_ticks,
+            "MaxStreamingBitrate": MAX_STREAMING_BITRATE,
             "IsPlayback": true,
             "AutoOpenLiveStream": false,
             "EnableDirectPlay": true,
@@ -660,21 +702,13 @@ impl EmbyClient {
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty());
-        let direct = source
-            .direct_stream_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|url| !url.is_empty());
 
-        let raw_url = match direct {
-            Some(direct) => absolutize(&self.server_url, direct),
-            None => {
-                let source_id = source_id.ok_or_else(no_source_error)?;
-                self.endpoint(
-                    &["Videos", &item_id, "stream"],
-                    &[("static", "true"), ("mediaSourceId", source_id)],
-                )?
-            }
+        let raw_url = if non_empty(source.direct_stream_url.as_deref()) {
+            let direct = source.direct_stream_url.as_deref().unwrap_or_default();
+            absolutize(&self.server_url, direct)
+        } else {
+            let source_id = source_id.ok_or_else(no_source_error)?;
+            self.static_stream_url(&item_id, source_id, source)?
         };
         let url = if same_origin(&self.server_url, &raw_url) {
             with_api_key(&raw_url, token)
@@ -690,9 +724,11 @@ impl EmbyClient {
                 info.play_session_id
                     .as_deref()
                     .and_then(|id| clean(Some(id)))
-            });
+            })
+            .or_else(|| Some(generated_play_session_id(&self.device_id)));
 
         Ok(EmbyPlaybackTarget {
+            subtitle_streams: self.subtitle_streams(&item_id, source, token),
             item_id,
             url,
             play_session_id,
@@ -702,14 +738,141 @@ impl EmbyClient {
             // one launch per playback, so cloning them is cheaper than adding a
             // second representation just to move them out.
             chapters: playback_chapters(source.chapters.clone(), item.chapters),
+            play_method: play_method(source).to_string(),
+            server_url: self.server_url.clone(),
+            user_id: user_id.to_string(),
         })
+    }
+
+    /// Emby web's static stream URL for a source without a `DirectStreamUrl`:
+    /// `/Videos/{itemId}/stream.{container}?Static=true&mediaSourceId=...&
+    /// deviceId=...&Tag=...`. The caller adds the same-origin `api_key`.
+    fn static_stream_url(
+        &self,
+        item_id: &str,
+        source_id: &str,
+        source: &RawMediaSource,
+    ) -> ApiResult<String> {
+        let container = direct_stream_container(source.container.as_deref());
+        let path = format!("stream.{container}");
+        let mut query: Vec<(&str, String)> = vec![
+            ("Static", "true".to_string()),
+            ("mediaSourceId", source_id.to_string()),
+            ("deviceId", self.device_id.clone()),
+        ];
+        if let Some(tag) = clean(source.etag.as_deref()) {
+            query.push(("Tag", tag));
+        }
+        let pairs: Vec<(&str, &str)> = query
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect();
+        self.endpoint(&["Videos", item_id, &path], &pairs)
+    }
+
+    /// Subtitle streams of the selected source. An external URL is used
+    /// verbatim; a server delivery path is made absolute and gets the
+    /// same-origin `api_key`; only text streams may fall back to Emby's
+    /// `/Videos/{itemId}/{sourceId}/Subtitles/{index}/0/Stream.{format}`.
+    fn subtitle_streams(
+        &self,
+        item_id: &str,
+        source: &RawMediaSource,
+        token: &str,
+    ) -> Vec<EmbySubtitleStream> {
+        let source_id = source
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        source
+            .media_streams
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|stream| stream.stream_type.as_deref() == Some("Subtitle"))
+            .filter_map(|stream| {
+                let index = stream.index?;
+                let codec = clean(stream.codec.as_deref());
+                let is_text = stream
+                    .is_text_subtitle_stream
+                    .unwrap_or_else(|| is_text_subtitle_codec(codec.as_deref()));
+                let url = self.subtitle_url(
+                    item_id,
+                    source_id,
+                    index,
+                    stream,
+                    codec.as_deref(),
+                    is_text,
+                    token,
+                );
+                Some(EmbySubtitleStream {
+                    index,
+                    url,
+                    codec,
+                    language: clean(stream.language.as_deref()),
+                    title: clean(stream.title.as_deref()),
+                    display_title: clean(stream.display_title.as_deref()),
+                    is_default: stream.is_default.unwrap_or(false),
+                    is_forced: stream.is_forced.unwrap_or(false),
+                    is_external: stream.is_external.unwrap_or(false),
+                    is_text,
+                    delivery_method: clean(stream.delivery_method.as_deref()),
+                })
+            })
+            .collect()
+    }
+
+    fn subtitle_url(
+        &self,
+        item_id: &str,
+        source_id: Option<&str>,
+        index: i32,
+        stream: &RawMediaStream,
+        codec: Option<&str>,
+        is_text: bool,
+        token: &str,
+    ) -> Option<String> {
+        if let Some(delivery) = clean(stream.delivery_url.as_deref()) {
+            if stream.is_external_url == Some(true) {
+                return Some(delivery);
+            }
+            let url = absolutize(&self.server_url, &delivery);
+            return Some(if same_origin(&self.server_url, &url) {
+                with_api_key(&url, token)
+            } else {
+                url
+            });
+        }
+        if !is_text {
+            return None;
+        }
+        let format = subtitle_format(codec?);
+        let index = index.to_string();
+        let stream_segment = format!("Stream.{format}");
+        let url = self
+            .endpoint(
+                &[
+                    "Videos",
+                    item_id,
+                    source_id?,
+                    "Subtitles",
+                    &index,
+                    "0",
+                    &stream_segment,
+                ],
+                &[],
+            )
+            .ok()?;
+        Some(with_api_key(&url, token))
     }
 
     /// Reports one playback event. Mapping:
     /// - start -> `/Sessions/Playing` (no `EventName`)
     /// - progress/seek -> `/Sessions/Playing/Progress`, `TimeUpdate`
     /// - pause/unpause -> `/Sessions/Playing/Progress`, `Pause`/`Unpause`
-    /// - stop/ended -> `/Sessions/Playing/Stopped`, `Stop`
+    /// - stop/ended -> `/Sessions/Playing/Stopped` (no `EventName`, like Emby
+    ///   web's `reportPlaybackStopped`)
     pub async fn report_playback(&self, req: &EmbyReportRequest) -> ApiResult<()> {
         let _token = self.token()?;
         required_item_id(&req.item_id)?;
@@ -839,7 +1002,7 @@ fn required_person_id(person_id: &str) -> ApiResult<&str> {
 }
 
 fn no_source_error() -> ApiError {
-    ApiError::no_playable_source("该媒体没有可直接播放的源（需要转码，当前版本尚未实现）")
+    ApiError::no_playable_source("该条目需要服务器转码，当前版本仅支持直接播放")
 }
 
 /// Chapters for the player: the media source's own list wins, unless it no
@@ -873,6 +1036,132 @@ fn sort_order(value: Option<&str>) -> &'static str {
         }
         _ => "Ascending",
     }
+}
+
+/// Query pairs of `GET /Users/{id}/Items`. Kept separate from the request so
+/// Emby web's parameter names (`apiclient.getItems`) stay testable.
+fn items_query(req: &EmbyItemsRequest) -> Vec<(String, String)> {
+    let mut query: Vec<(String, String)> = vec![
+        ("Fields".to_string(), ITEM_FIELDS.to_string()),
+        ("EnableUserData".to_string(), "true".to_string()),
+        // Thumb is the image the thumbnail view prefers. Without asking
+        // for it Emby leaves ImageTags.Thumb out of the response, so every
+        // landscape card had to fall back to a poster.
+        (
+            "EnableImageTypes".to_string(),
+            "Primary,Thumb,Backdrop".to_string(),
+        ),
+        ("ImageTypeLimit".to_string(), "1".to_string()),
+        (
+            "Recursive".to_string(),
+            req.recursive.unwrap_or(true).to_string(),
+        ),
+        (
+            "SortBy".to_string(),
+            clean(req.sort_by.as_deref()).unwrap_or_else(|| "SortName".to_string()),
+        ),
+        (
+            "SortOrder".to_string(),
+            sort_order(req.sort_order.as_deref()).to_string(),
+        ),
+    ];
+    if let Some(parent) = clean(req.parent_id.as_deref()) {
+        query.push(("ParentId".to_string(), parent));
+    }
+    if let Some(types) = clean(req.include_item_types.as_deref()) {
+        query.push(("IncludeItemTypes".to_string(), types));
+    }
+    if let Some(term) = clean(req.search_term.as_deref()) {
+        query.push(("SearchTerm".to_string(), term));
+    }
+    if let Some(filters) = clean(req.filters.as_deref()) {
+        query.push(("Filters".to_string(), filters));
+    }
+    if let Some(genres) = clean(req.genres.as_deref()) {
+        query.push(("Genres".to_string(), genres));
+    }
+    if let Some(ids) = clean(req.genre_ids.as_deref()) {
+        query.push(("GenreIds".to_string(), ids));
+    }
+    if let Some(ids) = clean(req.tag_ids.as_deref()) {
+        query.push(("TagIds".to_string(), ids));
+    }
+    if let Some(years) = clean(req.years.as_deref()) {
+        query.push(("Years".to_string(), years));
+    }
+    // Emby web's filter menu joins official ratings with `|`; the frontend
+    // contract passes comma-separated values, so normalize here.
+    if let Some(ratings) = clean(req.official_ratings.as_deref()) {
+        let ratings: Vec<&str> = ratings
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .collect();
+        if !ratings.is_empty() {
+            query.push(("OfficialRatings".to_string(), ratings.join("|")));
+        }
+    }
+    if let Some(enable) = req.enable_total_record_count {
+        query.push(("EnableTotalRecordCount".to_string(), enable.to_string()));
+    }
+    if let Some(start_index) = req.start_index {
+        query.push(("StartIndex".to_string(), start_index.to_string()));
+    }
+    if let Some(limit) = req.limit.filter(|limit| *limit > 0) {
+        query.push(("Limit".to_string(), limit.to_string()));
+    }
+    query
+}
+
+/// A filter endpoint the server does not implement (404/405/501) yields an
+/// empty dropdown instead of failing the whole filter request.
+fn unsupported_filter_endpoint(err: &ApiError) -> bool {
+    err.kind() == ApiErrorKind::NotFound || matches!(err.status(), Some(405 | 501))
+}
+
+/// Container of the static stream URL: first entry, lower-case; Emby web maps
+/// `m4v` to `mp4` and `mkv` is the fallback when the server sent none.
+fn direct_stream_container(container: Option<&str>) -> String {
+    let first = container
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase);
+    match first.as_deref() {
+        None => "mkv".to_string(),
+        Some("m4v") => "mp4".to_string(),
+        Some(value) => value.to_string(),
+    }
+}
+
+const TEXT_SUBTITLE_CODECS: [&str; 9] = [
+    "srt", "subrip", "ass", "ssa", "vtt", "webvtt", "sub", "smi", "ttml",
+];
+
+fn is_text_subtitle_codec(codec: Option<&str>) -> bool {
+    codec.is_some_and(|codec| {
+        TEXT_SUBTITLE_CODECS
+            .iter()
+            .any(|text| codec.eq_ignore_ascii_case(text))
+    })
+}
+
+/// Extension of the subtitle stream URL; Emby calls SubRip `subrip`.
+fn subtitle_format(codec: &str) -> String {
+    if codec.eq_ignore_ascii_case("subrip") {
+        "srt".to_string()
+    } else {
+        codec.to_ascii_lowercase()
+    }
+}
+
+/// A PlaySessionId for servers that sent none (deviceId + milliseconds).
+fn generated_play_session_id(device_id: &str) -> String {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default();
+    format!("{device_id}{millis}")
 }
 
 fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8], what: &str) -> ApiResult<T> {
@@ -919,9 +1208,28 @@ fn host_of(server_url: &str) -> String {
 /// containers/codecs, so codecs are left unrestricted and transcoding is
 /// disabled in the PlaybackInfo body.
 fn device_profile() -> serde_json::Value {
+    // Text subtitles are delivered as files (mpv handles embedded tracks
+    // itself); graphic subtitles stay embedded.
+    let mut subtitle_profiles: Vec<serde_json::Value> = Vec::new();
+    for format in ["srt", "subrip", "ass", "ssa", "vtt", "webvtt", "sub", "smi", "ttml"] {
+        subtitle_profiles.push(json!({ "Format": format, "Method": "External" }));
+    }
+    for format in [
+        "pgs",
+        "pgssub",
+        "dvdsub",
+        "vobsub",
+        "dvbsub",
+        "mov_text",
+        "dvb_teletext",
+        "teletext",
+    ] {
+        subtitle_profiles.push(json!({ "Format": format, "Method": "Embed" }));
+    }
     json!({
         "Name": CLIENT_NAME,
-        "MaxStreamingBitrate": 140_000_000,
+        "MaxStreamingBitrate": MAX_STREAMING_BITRATE,
+        "MaxStaticBitrate": MAX_STREAMING_BITRATE,
         "DirectPlayProfiles": [
             {
                 "Container": "mkv,mp4,m4v,mov,webm,avi,ts,m2ts,flv,wmv,mpg,mpeg,ogv,3gp",
@@ -932,6 +1240,98 @@ fn device_profile() -> serde_json::Value {
                 "Type": "Audio"
             }
         ],
-        "TranscodingProfiles": []
+        "TranscodingProfiles": [],
+        "SubtitleProfiles": subtitle_profiles
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query_value(query: &[(String, String)], key: &str) -> Option<String> {
+        query
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.clone())
+    }
+
+    #[test]
+    fn items_query_maps_filters_and_total_record_count() {
+        let req = EmbyItemsRequest {
+            genre_ids: Some("1,2".to_string()),
+            tag_ids: Some("3".to_string()),
+            years: Some("2024,2023".to_string()),
+            official_ratings: Some("PG-13, R".to_string()),
+            enable_total_record_count: Some(false),
+            filters: Some("IsFavorite,IsUnplayed".to_string()),
+            ..Default::default()
+        };
+        let query = items_query(&req);
+        assert_eq!(query_value(&query, "GenreIds").as_deref(), Some("1,2"));
+        assert_eq!(query_value(&query, "TagIds").as_deref(), Some("3"));
+        assert_eq!(query_value(&query, "Years").as_deref(), Some("2024,2023"));
+        // Emby's filter menu sends official ratings joined with `|`.
+        assert_eq!(
+            query_value(&query, "OfficialRatings").as_deref(),
+            Some("PG-13|R")
+        );
+        assert_eq!(
+            query_value(&query, "EnableTotalRecordCount").as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            query_value(&query, "Filters").as_deref(),
+            Some("IsFavorite,IsUnplayed")
+        );
+    }
+
+    #[test]
+    fn items_query_omits_absent_options() {
+        let query = items_query(&EmbyItemsRequest::default());
+        assert!(query_value(&query, "EnableTotalRecordCount").is_none());
+        assert!(query_value(&query, "GenreIds").is_none());
+        assert!(query_value(&query, "OfficialRatings").is_none());
+    }
+
+    #[test]
+    fn device_profile_declares_direct_play_and_subtitle_delivery() {
+        let profile = device_profile();
+        assert_eq!(
+            profile["MaxStreamingBitrate"],
+            MAX_STREAMING_BITRATE
+        );
+        assert_eq!(profile["MaxStaticBitrate"], MAX_STREAMING_BITRATE);
+        assert!(profile["TranscodingProfiles"].as_array().unwrap().is_empty());
+        let subtitles = profile["SubtitleProfiles"].as_array().unwrap();
+        let method = |format: &str| {
+            subtitles
+                .iter()
+                .find(|profile| profile["Format"] == format)
+                .map(|profile| profile["Method"].clone())
+        };
+        assert_eq!(method("srt"), Some(serde_json::json!("External")));
+        assert_eq!(method("subrip"), Some(serde_json::json!("External")));
+        assert_eq!(method("pgs"), Some(serde_json::json!("Embed")));
+    }
+
+    #[test]
+    fn static_stream_url_uses_emby_web_parameters() {
+        let http = default_http_client().unwrap();
+        let client =
+            EmbyClient::with_token(http, "http://host:8096/emby", "device", "name", "token");
+        let source = RawMediaSource {
+            container: Some("MKV,mp4".to_string()),
+            etag: Some("tag-1".to_string()),
+            ..Default::default()
+        };
+        let url = client
+            .static_stream_url("item", "source", &source)
+            .unwrap();
+        let url = with_api_key(&url, "token");
+        assert_eq!(
+            url,
+            "http://host:8096/emby/Videos/item/stream.mkv?Static=true&mediaSourceId=source&deviceId=device&Tag=tag-1&api_key=token"
+        );
+    }
 }

@@ -1,16 +1,26 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { EmbyItem, EmbyPlaybackTarget } from "./emby/contract";
-import { describeEmbyError, embyDeleteItems, hasTauriRuntime } from "./emby/client";
+import {
+  describeEmbyError,
+  embyDeleteItems,
+  embySetFavorite,
+  embySetPlayed,
+  hasTauriRuntime,
+} from "./emby/client";
 import type {
   EmbyLibraryItem,
   EmbyLibraryQuery,
 } from "./emby/useEmby";
 import {
   DEFAULT_LIBRARY_QUERY,
+  invalidateUserStateCaches,
+  normalizeLibraryQuery,
   useEmbyLibrary,
   useEmbySession,
   usePlaybackLauncher,
+  withUserData,
 } from "./emby/useEmby";
+import { clearBrowseCache } from "./emby/useAsyncResource";
 import { clearEpisodeRunCache, fetchEpisodeRun } from "./emby/episodes";
 import { resolveHomeViews } from "./emby/library";
 import { playbackMeta, sessionItemScope } from "./emby/format";
@@ -185,6 +195,8 @@ export default function App() {
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  /** A failed watched/favorite toggle from the card context menu. */
+  const [actionError, setActionError] = useState<string | null>(null);
   /** Bumped after delete/identify so the page that owns the cards re-reads it. */
   const [dataRevision, setDataRevision] = useState(0);
 
@@ -212,6 +224,15 @@ export default function App() {
   useEffect(() => {
     const previous = previousScreenRef.current;
     previousScreenRef.current = route.screen;
+    if (previous === "player" && route.screen !== "player") {
+      // Leaving playback may have changed progress / watched state. The
+      // cached copies stay readable but go stale, so the page that shows up
+      // (detail, home, library, search) revalidates instead of trusting a
+      // pre-playback snapshot; continue-watching is refreshed explicitly.
+      invalidateUserStateCaches();
+      refreshResume();
+      return;
+    }
     if (
       (route.screen === "library" || route.screen === "home") &&
       (previous === "detail" || previous === "player")
@@ -308,7 +329,7 @@ export default function App() {
   const chooseView = useCallback(
     (viewId: string) => {
       libraryScrollRef.current = 0;
-      const nextQuery = settings.libraryQueries[viewId] ?? DEFAULT_LIBRARY_QUERY;
+      const nextQuery = normalizeLibraryQuery(settings.libraryQueries[viewId]);
       setQuery(nextQuery);
       library.selectView(viewId, nextQuery);
       setRoute({ screen: "library" });
@@ -357,8 +378,50 @@ export default function App() {
   }, []);
 
   const openItemMenu = useCallback((item: EmbyLibraryItem, x: number, y: number) => {
+    setActionError(null);
     setItemMenu({ item, x, y });
   }, []);
+
+  // Watched/favorite toggles from the card context menu. The shared patch map
+  // updates every card at once; `applyUserData` also marks the related cached
+  // rows/details stale and revalidates what is mounted.
+  const setItemPlayed = useCallback(
+    (item: EmbyLibraryItem, played: boolean) => {
+      if (!session) return;
+      setItemMenu(null);
+      setActionError(null);
+      void embySetPlayed(item.id, played)
+        .then(() => {
+          if (sessionRef.current === session) library.applyUserData(item.id, { played });
+        })
+        .catch((reason: unknown) => {
+          if (sessionRef.current === session) {
+            setActionError(describeEmbyError(reason, "更新观看状态失败，请稍后重试。"));
+          }
+        });
+    },
+    [library, session],
+  );
+
+  const setItemFavorite = useCallback(
+    (item: EmbyLibraryItem, favorite: boolean) => {
+      if (!session) return;
+      setItemMenu(null);
+      setActionError(null);
+      void embySetFavorite(item.id, favorite)
+        .then(() => {
+          if (sessionRef.current === session) {
+            library.applyUserData(item.id, { favorite });
+          }
+        })
+        .catch((reason: unknown) => {
+          if (sessionRef.current === session) {
+            setActionError(describeEmbyError(reason, "更新收藏状态失败，请稍后重试。"));
+          }
+        });
+    },
+    [library, session],
+  );
 
   const selectedList = useMemo(() => [...selectedItems.values()], [selectedItems]);
   const selectionCanIdentify =
@@ -375,6 +438,11 @@ export default function App() {
           query.sortOrder,
           query.itemType,
           String(query.unplayedOnly),
+          String(query.favoriteOnly),
+          query.genres.join(","),
+          query.tags.join(","),
+          query.years.join(","),
+          query.officialRatings.join(","),
           String(settings.pageSize),
         ].join(":")
       : route.screen === "detail"
@@ -384,6 +452,10 @@ export default function App() {
           : route.screen === "search"
             ? `search:${searchQuery}`
             : route.screen;
+  // A new page never carries a stale toggle error.
+  useEffect(() => {
+    setActionError(null);
+  }, [route.screen]);
   useEffect(() => {
     setSelection({ active: false, ids: new Set() });
     setSelectedItems(new Map());
@@ -487,6 +559,7 @@ export default function App() {
       await embyDeleteItems(ids);
       if (sessionRef.current !== session) return;
       clearEpisodeRunCache();
+      invalidateUserStateCaches();
       setDeleteRequest(null);
       clearSelection();
       setDataRevision((value) => value + 1);
@@ -512,6 +585,7 @@ export default function App() {
 
   const finishIdentify = useCallback(() => {
     clearEpisodeRunCache();
+    invalidateUserStateCaches();
     setIdentifyItem(null);
     clearSelection();
     setDataRevision((value) => value + 1);
@@ -570,6 +644,7 @@ export default function App() {
       setQuery(DEFAULT_LIBRARY_QUERY);
       homeScrollRef.current = libraryScrollRef.current = searchScrollRef.current = 0;
       clearEpisodeRunCache();
+      clearBrowseCache();
       setRoute({ screen: "login" });
     }
   }, [sessionState.status]);
@@ -732,6 +807,8 @@ export default function App() {
     : null;
 
   const previewMode = !session || !desktop;
+  /** The context menu's item with this session's watched/favorite patches. */
+  const menuItem = itemMenu ? withUserData(itemMenu.item, library.userData[itemMenu.item.id]) : null;
   const sidebarLoading = !previewMode && library.views.length === 0 && library.status === "loading";
   const sidebarStatus =
     library.views.length > 0
@@ -795,6 +872,11 @@ export default function App() {
               <ErrorNotice message={playbackError} onRetry={retryPlayback} />
             </div>
           )}
+          {actionError && (
+            <div className="app-content__notice" style={{ padding: "16px 40px 0" }}>
+              <ErrorNotice message={actionError} />
+            </div>
+          )}
           {route.screen === "login" && (
             <LoginScreen
               desktop={desktop}
@@ -813,6 +895,7 @@ export default function App() {
           {route.screen === "home" && (
             <HomeScreen
               refreshKey={dataRevision}
+              scrollRoot={contentRef}
               resume={library.resumable}
               resumeStatus={library.resumeStatus}
               resumeError={library.resumeError}
@@ -833,6 +916,7 @@ export default function App() {
           {route.screen === "search" && (
             <SearchScreen
               refreshKey={dataRevision}
+              userData={library.userData}
               onOpen={openItem}
               onPlay={resumeItem}
               initialQuery={searchQuery}
@@ -899,12 +983,16 @@ export default function App() {
           )}
         </div>
       </div>
-      {itemMenu && (
+      {itemMenu && menuItem && (
         <ItemContextMenu
-          menu={itemMenu}
-          canIdentify={IDENTIFY_ITEM_TYPES.has(itemMenu.item.type)}
+          menu={{ ...itemMenu, item: menuItem }}
+          played={menuItem.userData.played}
+          favorite={menuItem.userData.favorite === true}
+          canIdentify={IDENTIFY_ITEM_TYPES.has(menuItem.type)}
           onClose={() => setItemMenu(null)}
           onStartSelection={startSelection}
+          onSetPlayed={setItemPlayed}
+          onSetFavorite={setItemFavorite}
           onDelete={(item) => requestDelete([item])}
           onIdentify={openIdentify}
         />

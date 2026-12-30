@@ -5,8 +5,8 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
 } from "react";
-import type { PlaybackMeta, PlayerSnapshot, PlayerStats, PlayerTrack } from "../player/contract";
-import type { OverlayAction } from "./contract";
+import type { PlaybackMeta, PlayerSnapshot, PlayerStats } from "../player/contract";
+import type { OverlayAction, OverlayMenu, OverlayOsd } from "./contract";
 import {
   createPreviewMeta,
   createPreviewSnapshot,
@@ -21,27 +21,35 @@ import {
   requestOverlayState,
   setPlayerCursorHidden,
   sendOverlayAction,
+  onOverlayCommand,
+  publishOverlayPanels,
   setOverlayExpanded,
   setOverlayInteractive,
   type OverlayRect,
 } from "./bridge";
 import { OverlayIcon } from "./icons";
+import {
+  DELAY_MAX,
+  DELAY_MIN,
+  DELAY_STEP,
+  SPEED_OPTIONS,
+  formatDelay,
+  formatSpeed,
+  formatTime,
+  stepDelay,
+} from "../player/playerMath";
+import {
+  PLAYER_KEY_HELP,
+  isInteractiveKeyTarget,
+  isTypingKeyTarget,
+  resolvePlayerKey,
+} from "../player/keymap";
+import { trackLabel } from "../player/tracks";
 import "./overlay.css";
 
 const AUTO_HIDE_MS = 2500;
-const SEEK_STEP_SECONDS = 10;
 const SEEK_HOLD_MS = 900;
 const VOLUME_HOLD_MS = 700;
-
-function formatTime(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
-  const hours = Math.floor(safe / 3600);
-  const minutes = Math.floor((safe % 3600) / 60);
-  const remaining = safe % 60;
-  return hours > 0
-    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remaining).padStart(2, "0")}`
-    : `${minutes}:${String(remaining).padStart(2, "0")}`;
-}
 
 function formatError(reason: unknown): string {
   if (reason instanceof Error) return reason.message;
@@ -86,57 +94,14 @@ function swallowClick(event: { preventDefault: () => void }) {
   event.preventDefault();
 }
 
-/** Readable names for the ISO 639 codes mpv reports when a track has no title. */
-const LANGUAGE_NAMES: Record<string, string> = {
-  chi: "中文",
-  zho: "中文",
-  zh: "中文",
-  chs: "简体中文",
-  cht: "繁體中文",
-  eng: "English",
-  en: "English",
-  jpn: "日本語",
-  ja: "日本語",
-  kor: "한국어",
-  ko: "한국어",
-  fre: "Français",
-  fra: "Français",
-  fr: "Français",
-  ger: "Deutsch",
-  deu: "Deutsch",
-  de: "Deutsch",
-  spa: "Español",
-  es: "Español",
-  ita: "Italiano",
-  it: "Italiano",
-  rus: "Русский",
-  ru: "Русский",
-  por: "Português",
-  pt: "Português",
-  tha: "ไทย",
-  th: "ไทย",
-};
-
-/** Row label for a track: its own title, else the language, else a number. */
-function trackLabel(
-  track: Pick<PlayerTrack, "id" | "title" | "lang">,
-  fallback: string,
-): { title: string; detail: string | null } {
-  const title = (track.title ?? "").trim();
-  const code = track.lang?.trim().toLowerCase() || null;
-  const language = code ? LANGUAGE_NAMES[code] ?? null : null;
-  if (title) return { title, detail: code ? code.toUpperCase() : null };
-  if (language) return { title: language, detail: null };
-  if (code) return { title: code.toUpperCase(), detail: null };
-  return { title: `${fallback} ${track.id}`, detail: null };
-}
-
 interface TrackOption {
   key: string;
   id: number | "no";
   title: string;
   /** Muted language code next to the title. */
   detail: string | null;
+  /** Added via `sub-add`, not embedded in the container. */
+  external: boolean;
   selected: boolean;
 }
 
@@ -149,6 +114,7 @@ function trackOptions(
       key: `audio-${track.id}`,
       id: track.id,
       ...trackLabel(track, "音轨"),
+      external: track.external === true,
       selected: track.selected,
     }));
   }
@@ -161,12 +127,14 @@ function trackOptions(
         id: "no",
         title: "关闭字幕",
         detail: null,
+        external: false,
         selected: !tracks.some((track) => track.selected),
       },
       ...tracks.map((track) => ({
         key: `subtitle-${track.id}`,
         id: track.id as number | "no",
         ...trackLabel(track, "字幕"),
+        external: track.external === true,
         selected: track.selected,
       })),
     ];
@@ -302,7 +270,11 @@ export default function Overlay() {
     hasTauriRuntime() ? null : createPreviewSnapshot(),
   );
   const [visible, setVisible] = useState(true);
-  const [menu, setMenu] = useState<"audio" | "subtitle" | "chapters" | "info" | null>(null);
+  const [menu, setMenu] = useState<OverlayMenu | null>(null);
+  /** F1/? key reference; rendered above the bar and kept while it fades. */
+  const [help, setHelp] = useState(false);
+  /** Transient OSD forwarded by the player page (shown even while faded). */
+  const [osd, setOsd] = useState<OverlayOsd | null>(null);
   const [stats, setStats] = useState<PlayerStats | null>(() =>
     hasTauriRuntime() ? null : createPreviewStats(),
   );
@@ -338,7 +310,7 @@ export default function Overlay() {
   const volumeHoldRef = useRef<number | null>(null);
   const lastVolumeSentRef = useRef<number | null>(null);
 
-  const expanded = menu !== null;
+  const expanded = menu !== null || help;
 
   const clearAutoHide = useCallback(() => {
     if (autoHideTimerRef.current !== null) {
@@ -429,6 +401,7 @@ export default function Overlay() {
       // releases stats demand and restores the collapsed native region.
       if (state.snapshot === null) {
         setMenu(null);
+        setHelp(false);
         setSeekHover(null);
         clearHolds();
         setSeekDraft(null);
@@ -448,6 +421,7 @@ export default function Overlay() {
       setStats(state.stats);
       setPlayerError(state.error);
       setNotice(state.notice);
+      setOsd(state.osd ?? null);
     })
       .then((unlisten) => {
         if (disposed) {
@@ -558,6 +532,46 @@ export default function Overlay() {
     });
   }, [desktop, menu]);
 
+  // ---- overlay-owned panels ------------------------------------------------
+  // The menu/help live in this window; the player page only needs to know
+  // whether something is open so Esc can close it before leaving playback.
+  useEffect(() => {
+    if (!desktop) return;
+    void publishOverlayPanels({ menu, help }).catch((reason) => {
+      console.warn("[overlay] could not publish the open panels", reason);
+    });
+  }, [desktop, help, menu]);
+
+  useEffect(() => {
+    if (!desktop) return;
+    let disposed = false;
+    let stop: (() => void) | null = null;
+    void onOverlayCommand((command) => {
+      if (command.type === "toggle-help") {
+        setHelp((current) => !current);
+        setMenu(null);
+        wake();
+        return;
+      }
+      setHelp(false);
+      setMenu(null);
+    })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+          return;
+        }
+        stop = unlisten;
+      })
+      .catch((reason) => {
+        console.warn("[overlay] could not listen for overlay commands", reason);
+      });
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, [desktop, wake]);
+
   // ---- derived player values ----------------------------------------------
   const status = snapshot?.status ?? "idle";
   const playing = status === "playing" || status === "loading";
@@ -567,9 +581,20 @@ export default function Overlay() {
   const boundedPosition = duration > 0 ? Math.min(Math.max(0, position), duration) : 0;
   const volume = volumeDraft ?? snapshot?.volume ?? 72;
   const muted = snapshot?.muted ?? false;
+  const speed = snapshot?.speed ?? 1;
+  const subtitleDelay = snapshot?.subtitleDelay ?? 0;
+  const audioDelay = snapshot?.audioDelay ?? 0;
   const hasMedia =
     snapshot !== null && status !== "idle" && status !== "error";
   const canSeek = hasMedia && duration > 0;
+  // Emby `CreditsStart`: the player page announces it once and keeps the
+  // button visible from then on; nothing auto-skips or auto-plays.
+  const creditsStart = meta?.creditsStartSeconds ?? null;
+  const inCredits =
+    creditsStart !== null &&
+    hasMedia &&
+    status !== "loading" &&
+    boundedPosition >= creditsStart;
   // A failed open may have no snapshot; a failed seek may still be playing.
   const errorMessage = playerError || (status === "error" ? snapshot?.error || "播放错误" : null);
   const displayError = errorMessage ?? sendError;
@@ -615,6 +640,11 @@ export default function Overlay() {
       frame = window.requestAnimationFrame(() => {
         frame = 0;
         const rects: OverlayRect[] = [];
+        if (help) {
+          // Full-window hit area so the help panel and its backdrop are
+          // reachable/clickable while open.
+          rects.push({ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight });
+        }
         if (showPreview && seekRef.current) {
           const seek = seekRef.current.getBoundingClientRect();
           // The bubble moves within this fixed 27px band. Its native region
@@ -625,7 +655,7 @@ export default function Overlay() {
           const card = errorCardRef.current.getBoundingClientRect();
           rects.push({ x: card.left, y: card.top, w: card.width, h: card.height });
         }
-        const key = JSON.stringify([expanded, rects]);
+        const key = JSON.stringify([expanded, help, rects]);
         if (key === lastGeometry) return;
         lastGeometry = key;
         void setOverlayExpanded(expanded, rects).catch((reason) => {
@@ -644,7 +674,7 @@ export default function Overlay() {
       observer?.disconnect();
       window.removeEventListener("resize", updateRegion);
     };
-  }, [desktop, expanded, errorMessage, showPreview]);
+  }, [desktop, expanded, errorMessage, help, showPreview]);
 
   useEffect(() => {
     if (errorMessage) {
@@ -757,9 +787,10 @@ export default function Overlay() {
   };
 
   // ---- interactions --------------------------------------------------------
-  const toggleMenu = (kind: "audio" | "subtitle" | "chapters" | "info") => {
+  const toggleMenu = (kind: OverlayMenu) => {
     wake();
     setSeekHover(null);
+    setHelp(false);
     setMenu((current) => (current === kind ? null : kind));
   };
 
@@ -767,6 +798,8 @@ export default function Overlay() {
     setSeekHover(null);
     setMenu(null);
   };
+
+  const closeHelp = () => setHelp(false);
 
   const selectTrack = (option: TrackOption) => {
     if (menu !== "audio" && menu !== "subtitle") return;
@@ -781,6 +814,14 @@ export default function Overlay() {
     if (target instanceof Element && target.closest(".ov-menu")) return;
     event.preventDefault();
     closeMenu();
+  };
+
+  /** Clicking the dimmed backdrop closes the help panel; the card swallows it. */
+  const handleHelpPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    if (event.target !== event.currentTarget) return;
+    event.preventDefault();
+    closeHelp();
   };
 
   const handleDragStart = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -814,64 +855,44 @@ export default function Overlay() {
     };
 
   // ---- overlay keyboard ----------------------------------------------------
+  // Same shared keymap as the player page: the controls window can hold focus.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       wake();
-      const target = event.target;
-
-      if (event.key === "Escape") {
+      const resolved = resolvePlayerKey(event, snapshotRef.current);
+      if (!resolved) return;
+      if (resolved.kind === "escape") {
+        event.preventDefault();
+        if (help) {
+          closeHelp();
+          return;
+        }
         if (menu !== null) {
-          event.preventDefault();
           closeMenu();
           return;
         }
-        event.preventDefault();
         send({ type: "back" });
         return;
       }
-
-      if (
-        target instanceof HTMLElement &&
-        Boolean(target.closest("button, a, [role='menu'], [role='menuitemradio']"))
-      ) {
+      if (resolved.kind === "help") {
+        if (event.repeat || isTypingKeyTarget(event.target)) return;
+        event.preventDefault();
+        setMenu(null);
+        setHelp((current) => !current);
         return;
       }
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-
-      if (event.code === "Space") {
-        event.preventDefault();
-        send({ type: "toggle-play" });
-        return;
-      }
-      if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-        const current = snapshotRef.current;
-        if (!current || current.durationSeconds <= 0) return;
-        event.preventDefault();
-        const delta = event.key === "ArrowRight" ? SEEK_STEP_SECONDS : -SEEK_STEP_SECONDS;
-        send({
-          type: "seek",
-          seconds: Math.min(
-            Math.max(0, current.positionSeconds + delta),
-            current.durationSeconds,
-          ),
-        });
-        return;
-      }
-      if (event.key.toLowerCase() === "m") {
-        event.preventDefault();
-        send({ type: "toggle-mute" });
-        return;
-      }
-      if (event.key.toLowerCase() === "f") {
-        event.preventDefault();
-        send({ type: "toggle-fullscreen" });
-      }
+      // The help panel is modal: other shortcuts wait until it closes.
+      if (help) return;
+      if (isInteractiveKeyTarget(event.target)) return;
+      if (event.repeat && !resolved.repeatable) return;
+      event.preventDefault();
+      send(resolved.action);
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [menu, send, wake]);
+  }, [help, menu, send, wake]);
 
   const menuLabel =
     menu === "audio"
@@ -880,7 +901,17 @@ export default function Overlay() {
         ? "章节"
         : menu === "info"
           ? "播放信息"
-          : "字幕";
+          : menu === "speed"
+            ? "倍速"
+            : "字幕";
+  const delayKind = menu === "audio" || menu === "subtitle" ? menu : null;
+  const delayValue =
+    delayKind === "audio" ? audioDelay : delayKind === "subtitle" ? subtitleDelay : 0;
+  const delayLabel = delayKind === "audio" ? "音频延迟" : "字幕延迟";
+  const changeDelay = (seconds: number) => {
+    if (delayKind === null) return;
+    send({ type: "set-delay", kind: delayKind, seconds });
+  };
   const chapters = meta?.chapters ?? [];
   const timeText =
     duration > 0 ? `${formatTime(boundedPosition)} / ${formatTime(duration)}` : null;
@@ -913,12 +944,61 @@ export default function Overlay() {
     muted || volume === 0 ? "volume-off" : volume < 50 ? "volume-low" : "volume";
 
   return (
-    <div
-      className="overlay"
-      data-visible={visible ? "true" : "false"}
-      data-expanded={expanded ? "true" : "false"}
-      aria-hidden={!visible}
-    >
+    <>
+      {/* Help and OSD sit outside `.overlay` so they stay visible after the
+          bar fades and do not restart its auto-hide timer. */}
+      <div
+        className="ov-help"
+        data-open={help ? "true" : "false"}
+        aria-hidden={!help}
+        onPointerDown={handleHelpPointerDown}
+      >
+        <section
+          className="ov-help__card"
+          role="dialog"
+          aria-modal="true"
+          aria-label="快捷键帮助"
+          data-no-drag="true"
+        >
+          <div className="ov-help__head">
+            <span className="ov-help__title">快捷键</span>
+            <button
+              className="ov-menu__close"
+              type="button"
+              data-no-drag="true"
+              onPointerDown={actionPointerDown(closeHelp)}
+              onKeyDown={actionKeyDown(closeHelp)}
+              onClick={swallowClick}
+              aria-label="关闭快捷键帮助"
+            >
+              <OverlayIcon name="close" size={16} />
+            </button>
+          </div>
+          <div className="ov-help__grid">
+            {PLAYER_KEY_HELP.map((row) => (
+              <div className="ov-help__row" key={row.keys}>
+                <span className="ov-help__keys">{row.keys}</span>
+                <span className="ov-help__label">{row.label}</span>
+              </div>
+            ))}
+          </div>
+          <p className="ov-help__hint">按 Esc 或 ? 关闭</p>
+        </section>
+      </div>
+      <div
+        className="ov-osd"
+        data-visible={osd ? "true" : "false"}
+        role="status"
+        aria-live="polite"
+      >
+        {osd?.text ?? ""}
+      </div>
+      <div
+        className="overlay"
+        data-visible={visible ? "true" : "false"}
+        data-expanded={expanded ? "true" : "false"}
+        aria-hidden={!visible}
+      >
       <div
         className="overlay__panel"
         data-open={expanded ? "true" : "false"}
@@ -941,6 +1021,61 @@ export default function Overlay() {
                 <OverlayIcon name="close" size={16} />
               </button>
             </div>
+            {delayKind !== null && (
+              <div className="ov-menu__delays" data-no-drag="true">
+                <span className="ov-menu__delays-label">{delayLabel}</span>
+                <span className="ov-menu__delays-value">{formatDelay(delayValue)}</span>
+                <div className="ov-menu__delays-actions">
+                  <button
+                    className="ov-menu__delay-btn"
+                    type="button"
+                    data-no-drag="true"
+                    disabled={delayValue <= DELAY_MIN + 0.0001}
+                    onPointerDown={actionPointerDown(() =>
+                      changeDelay(stepDelay(delayValue, -DELAY_STEP))
+                    )}
+                    onKeyDown={actionKeyDown(() =>
+                      changeDelay(stepDelay(delayValue, -DELAY_STEP))
+                    )}
+                    onClick={swallowClick}
+                    aria-label={`${delayLabel}减少 0.1 秒`}
+                    title="减 0.1 秒"
+                  >
+                    −0.1s
+                  </button>
+                  <button
+                    className="ov-menu__delay-btn"
+                    type="button"
+                    data-no-drag="true"
+                    disabled={Math.abs(delayValue) < 0.0001}
+                    onPointerDown={actionPointerDown(() => changeDelay(0))}
+                    onKeyDown={actionKeyDown(() => changeDelay(0))}
+                    onClick={swallowClick}
+                    aria-label={`重置${delayLabel}`}
+                    title="重置"
+                  >
+                    重置
+                  </button>
+                  <button
+                    className="ov-menu__delay-btn"
+                    type="button"
+                    data-no-drag="true"
+                    disabled={delayValue >= DELAY_MAX - 0.0001}
+                    onPointerDown={actionPointerDown(() =>
+                      changeDelay(stepDelay(delayValue, DELAY_STEP))
+                    )}
+                    onKeyDown={actionKeyDown(() =>
+                      changeDelay(stepDelay(delayValue, DELAY_STEP))
+                    )}
+                    onClick={swallowClick}
+                    aria-label={`${delayLabel}增加 0.1 秒`}
+                    title="加 0.1 秒"
+                  >
+                    +0.1s
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="ov-menu__list" role="menu" aria-label={`选择${menuLabel}`}>
               {menu === "info" ? (
                 infoRows.length === 0 ? (
@@ -955,6 +1090,35 @@ export default function Overlay() {
                     </div>
                   ))
                 )
+              ) : menu === "speed" ? (
+                SPEED_OPTIONS.map((option) => {
+                  const selected = Math.abs(speed - option) < 0.01;
+                  return (
+                    <button
+                      key={option}
+                      className={`ov-menu__option${selected ? " is-current" : ""}`}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={selected}
+                      aria-label={`${formatSpeed(option)} 倍速`}
+                      data-no-drag="true"
+                      onPointerDown={actionPointerDown(() => {
+                        send({ type: "set-speed", speed: option });
+                        closeMenu();
+                      })}
+                      onKeyDown={actionKeyDown(() => {
+                        send({ type: "set-speed", speed: option });
+                        closeMenu();
+                      })}
+                      onClick={swallowClick}
+                    >
+                      <span className="ov-menu__title">{formatSpeed(option)}</span>
+                      <span className="ov-menu__check" aria-hidden="true">
+                        {selected && <OverlayIcon name="check" size={16} />}
+                      </span>
+                    </button>
+                  );
+                })
               ) : menu === "chapters" ? (
                 chapters.length === 0 ? (
                   <span className="ov-menu__empty">暂无章节</span>
@@ -1002,7 +1166,10 @@ export default function Overlay() {
                     onKeyDown={actionKeyDown(() => selectTrack(option))}
                     onClick={swallowClick}
                   >
-                    <span className="ov-menu__title">{option.title}</span>
+                    <span className="ov-menu__title">
+                      {option.title}
+                      {option.external && <span className="ov-menu__badge">外挂</span>}
+                    </span>
                     {option.detail && (
                       <span className="ov-menu__detail">{option.detail}</span>
                     )}
@@ -1239,6 +1406,25 @@ export default function Overlay() {
                 {statusText}
               </span>
             )}
+            {inCredits && (
+              <span className="ov-credits" role="status">
+                <span className="ov-credits__hint">已进入片尾</span>
+                {hasNextEpisode && (
+                  <button
+                    className="ov-credits__next"
+                    type="button"
+                    data-no-drag="true"
+                    onPointerDown={actionPointerDown(() => send({ type: "next" }))}
+                    onKeyDown={actionKeyDown(() => send({ type: "next" }))}
+                    onClick={swallowClick}
+                    aria-label="下一集"
+                    title="下一集"
+                  >
+                    下一集
+                  </button>
+                )}
+              </span>
+            )}
           </div>
 
           <div className="ov-group ov-group--right">
@@ -1285,6 +1471,21 @@ export default function Overlay() {
               onGestureStart={wake}
             />
             <span className="ov-cluster">
+            <button
+              className={`ov-btn ov-btn--speed${menu === "speed" ? " is-active" : ""}`}
+              type="button"
+              data-no-drag="true"
+              onPointerDown={actionPointerDown(() => toggleMenu("speed"))}
+              onKeyDown={actionKeyDown(() => toggleMenu("speed"))}
+              onClick={swallowClick}
+              disabled={!snapshot}
+              aria-label={`倍速：${formatSpeed(speed)}`}
+              title="倍速"
+              aria-haspopup="menu"
+              aria-expanded={menu === "speed"}
+            >
+              {formatSpeed(speed)}
+            </button>
             <button
               className={`ov-btn${menu === "audio" ? " is-active" : ""}`}
               type="button"
@@ -1361,6 +1562,7 @@ export default function Overlay() {
           </div>
         </div>
       </div>
-    </div>
+      </div>
+    </>
   );
 }

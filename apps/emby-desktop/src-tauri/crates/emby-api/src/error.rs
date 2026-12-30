@@ -48,6 +48,10 @@ pub enum ApiErrorKind {
 pub struct ApiError {
     kind: ApiErrorKind,
     message: String,
+    /// HTTP status for failures that came from a response; `None` for local
+    /// failures. Kept out of the message contract so callers can branch on an
+    /// exact status (e.g. a filter endpoint that is not implemented).
+    status: Option<u16>,
 }
 
 /// Convenience alias used across the crate.
@@ -58,6 +62,7 @@ impl ApiError {
         Self {
             kind,
             message: message.into(),
+            status: None,
         }
     }
 
@@ -91,7 +96,7 @@ impl ApiError {
     /// into a query string cannot reach the frontend or a log line.
     pub fn http_status(status: u16, url: &str) -> Self {
         let target = redact_url(url);
-        match status {
+        let error = match status {
             401 => Self::new(ApiErrorKind::TokenExpired, "登录已失效，请重新登录"),
             403 => Self::new(
                 ApiErrorKind::Forbidden,
@@ -109,11 +114,20 @@ impl ApiError {
                 ApiErrorKind::Server,
                 format!("Emby 请求失败（HTTP {status}）：{target}"),
             ),
+        };
+        Self {
+            status: Some(status),
+            ..error
         }
     }
 
     pub fn kind(&self) -> ApiErrorKind {
         self.kind
+    }
+
+    /// HTTP status the server answered with, when the failure was one.
+    pub(crate) fn status(&self) -> Option<u16> {
+        self.status
     }
 }
 

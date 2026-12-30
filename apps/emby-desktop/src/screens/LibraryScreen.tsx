@@ -5,6 +5,7 @@ import type {
   EmbyLibraryItem,
   EmbyLibraryQuery,
 } from "../emby/useEmby";
+import { hasActiveLibraryFilters, includeItemTypesForQuery } from "../emby/useEmby";
 import { collectionTypeOf } from "../emby/library";
 import type { LibraryViewMode } from "../settings/tauri";
 import { ErrorNotice, LoadingNotice, PageHeader } from "./shared";
@@ -94,7 +95,7 @@ export default function LibraryScreen({
   /** A new sort/filter is being fetched; the toolbar and title stay usable. */
   const refetching = status === "loading" && library.views.length > 0;
   /** "Nothing here" and "nothing matched" are different messages. */
-  const filtering = query.itemType !== "all" || query.unplayedOnly;
+  const filtering = hasActiveLibraryFilters(query);
   const emptyLabel = filtering
     ? "没有符合当前筛选条件的内容。"
     : view
@@ -123,7 +124,22 @@ export default function LibraryScreen({
           <PageHeader
             title={view?.name ?? "媒体库"}
             titleId="library-title"
-            aside={library.totalItems > 0 ? <span className="page-count">{library.totalItems} 项</span> : undefined}
+            aside={
+              library.refreshing || library.totalItems > 0 ? (
+                <>
+                  {library.refreshing && (
+                    <span
+                      className="spinner spinner--small"
+                      role="status"
+                      aria-label="正在刷新媒体库"
+                    />
+                  )}
+                  {library.totalItems > 0 && (
+                    <span className="page-count">{library.totalItems} 项</span>
+                  )}
+                </>
+              ) : undefined
+            }
           />
 
           <LibraryToolbar
@@ -132,7 +148,9 @@ export default function LibraryScreen({
             showTypeFilter={library.supportsTypeFilter}
             viewMode={viewMode}
             onViewModeChange={onViewModeChange}
-            busy={refetching}
+            busy={refetching || library.refreshing}
+            viewId={view?.id ?? null}
+            includeItemTypes={view ? includeItemTypesForQuery(view, query.itemType) : undefined}
           />
 
           {refetching && library.items.length === 0 ? (
@@ -159,6 +177,16 @@ export default function LibraryScreen({
           {appendError && (
             <div className="page-message">
               <ErrorNotice message={appendError} onRetry={library.loadMore} retryLabel="重试加载更多" />
+            </div>
+          )}
+
+          {library.refreshError && (
+            <div className="page-message page-message--inline">
+              <ErrorNotice
+                message={`${library.refreshError} 当前显示已加载的内容。`}
+                onRetry={library.reload}
+                retryLabel="重新读取"
+              />
             </div>
           )}
 

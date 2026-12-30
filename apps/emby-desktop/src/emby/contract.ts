@@ -15,6 +15,7 @@ export type EmbySessionStatus = "signedIn" | "signedOut";
 export type EmbySessionReason =
   | "none"
   | "token_rejected"
+  | "not_found"
   | "unreachable"
   | "server_error"
   | "storage_error"
@@ -54,6 +55,8 @@ export interface EmbyUserData {
   played: boolean;
   favorite: boolean;
   unplayedItemCount: number | null;
+  /** ISO 8601 time the user last played the item; absent on older backends. */
+  lastPlayedDate?: string | null;
 }
 
 export interface EmbyItem {
@@ -159,6 +162,37 @@ export interface EmbyItemsRequest {
   filters?: string;
   /** Comma-separated genre names (`Genres` query parameter). */
   genres?: string;
+  /** Comma-separated genre ids (`GenreIds`). */
+  genreIds?: string;
+  /** Comma-separated tag ids (`TagIds`). */
+  tagIds?: string;
+  /** Comma-separated years (`Years`). */
+  years?: string;
+  /** Comma-separated official ratings; normalized to Emby's `|` on the Rust side. */
+  officialRatings?: string;
+  /** Emby `EnableTotalRecordCount`; omitted when undefined. */
+  enableTotalRecordCount?: boolean;
+}
+
+/** One selectable filter value (`emby_library_filters`). */
+export interface EmbyFilterOption {
+  id: string;
+  name: string;
+}
+
+/** Filter dropdown values of one library scope. */
+export interface EmbyLibraryFilters {
+  genres: EmbyFilterOption[];
+  tags: EmbyFilterOption[];
+  years: EmbyFilterOption[];
+  officialRatings: EmbyFilterOption[];
+}
+
+/** Query for `emby_library_filters`. */
+export interface EmbyLibraryFiltersRequest {
+  parentId?: string | null;
+  /** Comma-separated Emby item types, e.g. `Movie` or `Movie,Series`. */
+  includeItemTypes?: string | null;
 }
 
 /** Query for `emby_person_items` (`GET /Persons/{personId}/Items`). */
@@ -221,4 +255,35 @@ export interface EmbyPlaybackTarget {
   startSeconds: number;
   /** Chapters of the selected media source, intro markers included. */
   chapters?: EmbyChapter[];
+  /** How the server delivers `url` ("DirectPlay" or "DirectStream"). */
+  playMethod: EmbyPlayMethod;
+  /** Server base URL and user that resolved the target (pending-report replay). */
+  serverUrl: string;
+  userId: string;
+  /** Subtitle streams of the selected source; external ones carry a URL. */
+  subtitleStreams: EmbySubtitleStream[];
+}
+
+export type EmbyPlayMethod = "DirectPlay" | "DirectStream" | "Transcode";
+
+export type EmbySubtitleDeliveryMethod = "External" | "Embed" | "Encode";
+
+/** One subtitle stream of the selected media source. */
+export interface EmbySubtitleStream {
+  /** Emby `MediaStream.Index`. */
+  index: number;
+  /** Loadable URL; absent when the stream cannot be played on its own. */
+  url?: string | null;
+  codec: string | null;
+  language: string | null;
+  title: string | null;
+  displayTitle: string | null;
+  isDefault: boolean;
+  isForced: boolean;
+  /** A sidecar file rather than a track inside the container. */
+  isExternal: boolean;
+  /** Emby `IsTextSubtitleStream`. */
+  isText: boolean;
+  /** Emby `DeliveryMethod`. */
+  deliveryMethod: EmbySubtitleDeliveryMethod | null;
 }

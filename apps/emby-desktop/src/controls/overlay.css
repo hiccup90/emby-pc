@@ -1021,3 +1021,215 @@ input:focus:not(:focus-visible) {
 .overlay[data-visible="false"] .ov-resize {
   pointer-events: none;
 }
+
+/* ---- speed / delay controls ------------------------------------------------ */
+
+.ov-btn--speed {
+  width: auto;
+  min-width: var(--ov-btn-size);
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+/* Seven speed rows plus the header must fit the fixed panel height without
+   scrolling; the other menus keep the roomier default row. */
+.ov-menu[data-kind="speed"] .ov-menu__option {
+  min-height: 30px;
+}
+
+.ov-menu__badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--ov-line);
+  border-radius: 4px;
+  color: var(--ov-text-3);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+  vertical-align: 1px;
+}
+
+.ov-menu__delays {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 8px 14px;
+  border-bottom: 1px solid var(--ov-line);
+}
+
+.ov-menu__delays-label {
+  flex: 0 0 auto;
+  color: var(--ov-text-3);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.ov-menu__delays-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ov-text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ov-menu__delays-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.ov-menu__delay-btn {
+  min-width: 34px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--ov-line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ov-text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.ov-menu__delay-btn:hover:not(:disabled) {
+  background: var(--ov-hover);
+}
+
+.ov-menu__delay-btn:disabled {
+  opacity: 0.38;
+}
+
+/* ---- end-credits prompt ---------------------------------------------------- */
+
+.ov-credits {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ov-text-2);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ov-credits__next {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ov-accent);
+  color: var(--ov-accent-ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ov-credits__next:hover {
+  filter: brightness(1.08);
+}
+
+/* ---- transient OSD ---------------------------------------------------------
+ * A sibling of `.overlay`, not a child: it must stay visible while the bar is
+ * faded out (`data-visible="false"`). Purely informational, never clickable. */
+
+.ov-osd {
+  position: fixed;
+  top: clamp(76px, 12vh, 132px);
+  left: clamp(18px, 2.4vw, 36px);
+  z-index: 40;
+  max-width: min(70vw, 640px);
+  overflow: hidden;
+  padding: 7px 13px;
+  border-radius: 10px;
+  background: rgba(12, 14, 16, 0.78);
+  color: #ffffff;
+  font-size: clamp(15px, 1.6vw, 21px);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+.ov-osd[data-visible="true"] {
+  opacity: 1;
+}
+
+/* ---- keyboard help ---------------------------------------------------------
+ * Full-window modal. The overlay exposes the whole window as a hit rectangle
+ * while it is open, so the backdrop closes it from anywhere. */
+
+.ov-help {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  background: rgba(6, 8, 10, 0.72);
+  color: var(--ov-text);
+}
+
+.ov-help[data-open="false"] {
+  display: none;
+}
+
+.ov-help__card {
+  width: min(680px, 92vw);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 20px 24px 16px;
+  border-radius: 14px;
+  background: rgba(20, 22, 26, 0.97);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+}
+
+.ov-help__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.ov-help__title {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.ov-help__grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 9px 20px;
+  align-items: baseline;
+  font-size: 13px;
+}
+
+.ov-help__row {
+  display: contents;
+}
+
+.ov-help__keys {
+  color: var(--ov-text);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ov-help__label {
+  color: var(--ov-text-2);
+  line-height: 1.45;
+}
+
+.ov-help__hint {
+  margin: 16px 0 0;
+  color: var(--ov-text-3);
+  font-size: 12px;
+}

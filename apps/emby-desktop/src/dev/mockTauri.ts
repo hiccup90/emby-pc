@@ -28,6 +28,7 @@ import { emit } from "@tauri-apps/api/event";
 import type {
   EmbyChapter,
   EmbyItem,
+  EmbyLibraryFilters,
   EmbyMediaStream,
   EmbyPerson,
   EmbyItemsPage,
@@ -388,7 +389,67 @@ const DEFAULT_MOCK_SETTINGS: AppSettings = {
   libraryViewModes: {},
   libraryQueries: {},
   homeViewIds: null,
+  alwaysOnTop: false,
+  minimizeToTray: false,
+  preferredAudioLanguage: "",
+  preferredSubtitleLanguage: "",
+  subtitleStyle: {
+    fontSize: null,
+    color: null,
+    borderSize: null,
+    backgroundColor: null,
+    position: null,
+  },
 };
+
+function normalizeLanguageCode(value: unknown, allowOff: boolean): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (allowOff && trimmed.toLowerCase() === "off") return "off";
+  return Array.from(
+    new Set(
+      trimmed
+        .split(",")
+        .map((code) => code.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  ).join(",");
+}
+
+function normalizeMockColor(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const match = /^#([0-9a-fA-F]{6})$/.exec(value.trim());
+  return match ? `#${match[1].toUpperCase()}` : null;
+}
+
+function normalizeMockNumber(value: unknown, min: number, max: number): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.min(max, Math.max(min, value));
+}
+
+function normalizeMockStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return Array.from(
+    new Set(
+      value
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => entry.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
+function normalizeMockYears(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  return Array.from(
+    new Set(
+      value.filter(
+        (entry): entry is number =>
+          typeof entry === "number" && Number.isInteger(entry) && entry > 0,
+      ),
+    ),
+  );
+}
 
 function normalizeMockSettings(value: Partial<AppSettings> | null | undefined): AppSettings {
   const pageSize =
@@ -413,6 +474,11 @@ function normalizeMockSettings(value: Partial<AppSettings> | null | undefined): 
       unplayedOnly: Boolean(query.unplayedOnly),
       itemType:
         query.itemType === "Movie" || query.itemType === "Series" ? query.itemType : "all",
+      favoriteOnly: Boolean(query.favoriteOnly),
+      genres: normalizeMockStringList(query.genres),
+      tags: normalizeMockStringList(query.tags),
+      years: normalizeMockYears(query.years),
+      officialRatings: normalizeMockStringList(query.officialRatings),
     };
   }
   const homeViewIds =
@@ -435,6 +501,17 @@ function normalizeMockSettings(value: Partial<AppSettings> | null | undefined): 
     libraryViewModes,
     libraryQueries,
     homeViewIds,
+    alwaysOnTop: Boolean(value?.alwaysOnTop),
+    minimizeToTray: Boolean(value?.minimizeToTray),
+    preferredAudioLanguage: normalizeLanguageCode(value?.preferredAudioLanguage, false),
+    preferredSubtitleLanguage: normalizeLanguageCode(value?.preferredSubtitleLanguage, true),
+    subtitleStyle: {
+      fontSize: normalizeMockNumber(value?.subtitleStyle?.fontSize, 20, 120),
+      color: normalizeMockColor(value?.subtitleStyle?.color),
+      borderSize: normalizeMockNumber(value?.subtitleStyle?.borderSize, 0, 10),
+      backgroundColor: normalizeMockColor(value?.subtitleStyle?.backgroundColor),
+      position: normalizeMockNumber(value?.subtitleStyle?.position, 0, 100),
+    },
   };
 }
 
@@ -670,14 +747,14 @@ function enrichFields(item: EmbyItem): EmbyItem {
 // ---- player ------------------------------------------------------------------
 
 const AUDIO: PlayerTrack[] = [
-  { id: 1, type: "audio", title: "国语 · AAC 5.1", lang: "chi", selected: true },
-  { id: 2, type: "audio", title: "English · AC3 5.1", lang: "eng", selected: false },
-  { id: 3, type: "audio", title: "导演评论音轨", lang: "chi", selected: false },
+  { id: 1, type: "audio", title: "国语 · AAC 5.1", lang: "chi", selected: true, embyIndex: 1 },
+  { id: 2, type: "audio", title: "English · AC3 5.1", lang: "eng", selected: false, embyIndex: 2 },
+  { id: 3, type: "audio", title: "导演评论音轨", lang: "chi", selected: false, embyIndex: 3 },
 ];
 const SUBTITLES: PlayerTrack[] = [
-  { id: 1, type: "subtitle", title: "简体中文", lang: "chi", selected: true },
-  { id: 2, type: "subtitle", title: "繁體中文", lang: "chi", selected: false },
-  { id: 3, type: "subtitle", title: "English (SDH)", lang: "eng", selected: false },
+  { id: 1, type: "subtitle", title: "简体中文", lang: "chi", selected: true, embyIndex: 11 },
+  { id: 2, type: "subtitle", title: "繁體中文", lang: "chi", selected: false, embyIndex: 12 },
+  { id: 3, type: "subtitle", title: "English (SDH)", lang: "eng", selected: false, embyIndex: 13 },
 ];
 
 let snapshot: PlayerSnapshot = {
@@ -687,6 +764,11 @@ let snapshot: PlayerSnapshot = {
   durationSeconds: 0,
   volume: 100,
   muted: false,
+  speed: 1,
+  audioStreamIndex: null,
+  subtitleStreamIndex: null,
+  subtitleDelay: 0,
+  audioDelay: 0,
   buffering: false,
   bufferedSeconds: 0,
   videoWidth: 0,
@@ -716,11 +798,25 @@ function openPlayer(req: OpenRequest): PlayerSnapshot {
     positionSeconds: req.startSeconds ?? 0,
     durationSeconds: 0,
     buffering: true,
+    speed: req.speed ?? 1,
+    audioStreamIndex: null,
+    subtitleStreamIndex: null,
+    subtitleDelay: 0,
+    audioDelay: 0,
     audioTracks: [],
     subtitleTracks: [],
     error: null,
   });
   window.setTimeout(() => {
+    const externalSubtitles: PlayerTrack[] = (req.subtitles ?? []).map((subtitle, index) => ({
+      id: 100 + index,
+      type: "subtitle",
+      title: subtitle.title ?? subtitle.lang ?? `外挂字幕 ${index + 1}`,
+      lang: subtitle.lang,
+      selected: false,
+      external: true,
+      embyIndex: subtitle.embyIndex,
+    }));
     publish({
       status: "playing",
       buffering: false,
@@ -730,7 +826,9 @@ function openPlayer(req: OpenRequest): PlayerSnapshot {
       videoWidth: 1920,
       videoHeight: 1080,
       audioTracks: AUDIO,
-      subtitleTracks: SUBTITLES,
+      subtitleTracks: [...SUBTITLES, ...externalSubtitles],
+      audioStreamIndex: AUDIO.find((track) => track.selected)?.embyIndex ?? null,
+      subtitleStreamIndex: SUBTITLES.find((track) => track.selected)?.embyIndex ?? null,
     });
   }, 500);
   ticker = window.setInterval(() => {
@@ -789,22 +887,54 @@ function compareItems(a: EmbyItem, b: EmbyItem, sortBy: string): number {
   return 0;
 }
 
+function commaList(value: unknown): string[] | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const values = value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  return values.length > 0 ? values : null;
+}
+
 /**
- * Emby's `/Users/{id}/Items` slice: filter (types, unplayed, genres), sort on
- * the server, then cut one page out of the *whole* filtered list so the page
- * boundaries stay correct once the client sorts or filters.
+ * Emby's `/Users/{id}/Items` slice: filter (types, unplayed, favorites,
+ * genre/tag ids, years, official ratings), sort on the server, then cut one
+ * page out of the *whole* filtered list so the page boundaries stay correct
+ * once the client sorts or filters.
  */
 function page(list: EmbyItem[], req: Record<string, unknown>): EmbyItemsPage {
   const types = typeof req.includeItemTypes === "string" ? req.includeItemTypes.split(",") : null;
-  const genres =
-    typeof req.genres === "string" && req.genres.trim()
-      ? req.genres.split(",").map((genre) => genre.trim())
-      : null;
-  const unplayedOnly = typeof req.filters === "string" && req.filters.includes("IsUnplayed");
+  const genres = commaList(req.genres);
+  const genreIds = commaList(req.genreIds);
+  const tagIds = commaList(req.tagIds);
+  const years = commaList(req.years)?.map(Number);
+  const officialRatings = commaList(req.officialRatings);
+  const filters = typeof req.filters === "string" ? req.filters : "";
+  const unplayedOnly = filters.includes("IsUnplayed");
+  const favoriteOnly = filters.includes("IsFavorite");
 
   let filtered = types ? list.filter((item) => types.includes(item.type)) : list;
   if (unplayedOnly) filtered = filtered.filter((item) => !item.userData.played);
+  if (favoriteOnly) filtered = filtered.filter((item) => item.userData.favorite);
   if (genres) filtered = filtered.filter((item) => item.genres.some((genre) => genres.includes(genre)));
+  // The mock filter options use genre names as ids (`id === name`).
+  if (genreIds) {
+    filtered = filtered.filter((item) => item.genres.some((genre) => genreIds.includes(genre)));
+  }
+  // Mock items carry no tags, so the filter panel offers none; keep the
+  // parameter meaningful if a hand-edited query sends one.
+  if (tagIds) filtered = [];
+  if (years) {
+    filtered = filtered.filter(
+      (item) => item.productionYear !== null && years.includes(item.productionYear),
+    );
+  }
+  if (officialRatings) {
+    filtered = filtered.filter((item) => {
+      const rating = enrich(item).officialRating;
+      return rating !== null && officialRatings.includes(rating);
+    });
+  }
 
   const sortBy = typeof req.sortBy === "string" && req.sortBy ? req.sortBy : "SortName";
   const sorted = [...filtered].sort((a, b) => compareItems(a, b, sortBy));
@@ -816,6 +946,31 @@ function page(list: EmbyItem[], req: Record<string, unknown>): EmbyItemsPage {
     items: sorted.slice(start, start + limit).map(withMockImages),
     totalRecordCount: sorted.length,
     startIndex: start,
+  };
+}
+
+/** Filter options for one library scope (`emby_library_filters`). */
+function mockLibraryFilters(req: Record<string, unknown>): EmbyLibraryFilters {
+  const parentId = typeof req.parentId === "string" ? req.parentId : "";
+  const types = commaList(req.includeItemTypes);
+  const scope = parentId
+    ? children.get(parentId) ?? []
+    : [...items.values()].filter((item) => item.type !== "Season");
+  const inScope = types ? scope.filter((item) => types.includes(item.type)) : scope;
+  const genres = new Set<string>();
+  const years = new Set<number>();
+  const ratings = new Set<string>();
+  for (const item of inScope) {
+    for (const genre of item.genres) genres.add(genre);
+    if (item.productionYear !== null) years.add(item.productionYear);
+    const rating = enrich(item).officialRating;
+    if (rating) ratings.add(rating);
+  }
+  return {
+    genres: [...genres].sort().map((name) => ({ id: name, name })),
+    tags: [],
+    years: [...years].sort((a, b) => b - a).map((year) => ({ id: String(year), name: String(year) })),
+    officialRatings: [...ratings].sort().map((name) => ({ id: name, name })),
   };
 }
 
@@ -920,6 +1075,10 @@ async function handle(cmd: string, args: Record<string, unknown>): Promise<unkno
         return page(all, req);
       }
       return page(children.get(String(req.parentId)) ?? [], req);
+    }
+    case "emby_library_filters": {
+      await wait(120);
+      return mockLibraryFilters(args);
     }
     case "emby_person_items": {
       await wait(200);
@@ -1029,7 +1188,7 @@ async function handle(cmd: string, args: Record<string, unknown>): Promise<unkno
     case "emby_item": {
       await wait(180);
       const item = items.get(String(args.id));
-      if (!item) throw { reason: "server_error", message: "404 Not Found" };
+      if (!item) throw { reason: "not_found", message: "404 Not Found" };
       return enrich(item);
     }
     case "emby_similar": {
@@ -1097,12 +1256,16 @@ async function handle(cmd: string, args: Record<string, unknown>): Promise<unkno
       const target: EmbyPlaybackTarget = {
         itemId: String(req.itemId),
         url: "https://media.invalid/Videos/" + String(req.itemId) + "/stream?static=true",
+        playMethod: "DirectPlay",
+        serverUrl: "http://emby.home:8096",
+        userId: "mock-user",
         playSessionId: "mock-play-session",
         mediaSourceId: "mock-source",
         startSeconds: typeof req.startSeconds === "number"
           ? req.startSeconds
           : (item?.userData.playbackPositionTicks ?? 0) / TICKS,
         chapters: item ? buildChapters(item) : [],
+        subtitleStreams: [],
       };
       return target;
     }
@@ -1140,14 +1303,40 @@ async function handle(cmd: string, args: Record<string, unknown>): Promise<unkno
     case "player_set_muted":
       publish({ muted: Boolean(args.muted) });
       return null;
+    case "player_set_speed": {
+      const speed = Number(args.speed);
+      if (Number.isFinite(speed)) publish({ speed: Math.max(0.5, Math.min(3, speed)) });
+      return null;
+    }
+    case "player_set_delay": {
+      const seconds = Number(args.seconds);
+      if (Number.isFinite(seconds)) {
+        const value = Math.max(-10, Math.min(10, seconds));
+        if (args.kind === "audio") publish({ audioDelay: value });
+        else publish({ subtitleDelay: value });
+      }
+      return null;
+    }
     case "player_set_track":
-      if (args.kind === "audio") publish({ audioTracks: selectTrack(snapshot.audioTracks, Number(args.id)) });
-      else publish({ subtitleTracks: selectTrack(snapshot.subtitleTracks, Number(args.id)) });
+      if (args.kind === "audio") {
+        const tracks = selectTrack(snapshot.audioTracks, Number(args.id));
+        publish({
+          audioTracks: tracks,
+          audioStreamIndex: tracks.find((track) => track.selected)?.embyIndex ?? null,
+        });
+      } else {
+        const tracks = selectTrack(snapshot.subtitleTracks, Number(args.id));
+        const selected = tracks.find((track) => track.selected);
+        publish({
+          subtitleTracks: tracks,
+          subtitleStreamIndex: selected ? selected.embyIndex ?? null : -1,
+        });
+      }
       return null;
     case "player_stop":
       if (ticker !== null) window.clearInterval(ticker);
       ticker = null;
-      publish({ status: "idle", positionSeconds: 0, durationSeconds: 0, buffering: false, audioTracks: [], subtitleTracks: [] });
+      publish({ status: "idle", positionSeconds: 0, durationSeconds: 0, buffering: false, audioTracks: [], subtitleTracks: [], audioStreamIndex: null, subtitleStreamIndex: null });
       return null;
     case "player_toggle_fullscreen":
       fullscreen = !fullscreen;

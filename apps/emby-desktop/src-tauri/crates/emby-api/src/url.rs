@@ -96,12 +96,30 @@ pub fn absolutize(base: &str, candidate: &str) -> String {
         let scheme = base
             .split_once("://")
             .map(|(scheme, _)| scheme)
-            .unwrap_or("http");
+        .unwrap_or("http");
         return format!("{scheme}://{rest}");
+    }
+    let base = base.trim_end_matches('/');
+    // A server hosted under a sub-path (`http://host/emby`) may answer with a
+    // path that already repeats it (`/emby/Videos/...`). Strip the repeated
+    // prefix so the result is not `/emby/emby/...`.
+    let mut candidate = candidate;
+    if let Ok(base_url) = Url::parse(base) {
+        let base_path = base_url.path().trim_end_matches('/');
+        if !base_path.is_empty() {
+            if let Some(rest) = candidate.strip_prefix(base_path) {
+                if rest.is_empty() {
+                    return base.to_string();
+                }
+                if rest.starts_with('/') {
+                    candidate = rest;
+                }
+            }
+        }
     }
     format!(
         "{}/{}",
-        base.trim_end_matches('/'),
+        base,
         candidate.trim_start_matches('/')
     )
 }
@@ -225,5 +243,33 @@ mod tests {
         assert_eq!(redact_url("not a url"), "<无效地址>");
         // The raw secret must never survive in the output.
         assert!(!redact_url("http://host/x?api_key=abc").contains("abc"));
+    }
+
+    #[test]
+    fn absolutize_keeps_a_server_sub_path_once() {
+        assert_eq!(
+            absolutize(
+                "http://host:8096/emby",
+                "/emby/Videos/1/stream?Static=true"
+            ),
+            "http://host:8096/emby/Videos/1/stream?Static=true"
+        );
+        assert_eq!(
+            absolutize("http://host:8096/emby", "/Videos/1/stream"),
+            "http://host:8096/emby/Videos/1/stream"
+        );
+        assert_eq!(
+            absolutize("http://host:8096", "/emby/Videos/1/stream"),
+            "http://host:8096/emby/Videos/1/stream"
+        );
+        // Only a whole path segment is a repeated base path.
+        assert_eq!(
+            absolutize("http://host:8096/emby", "/emby2/Videos/1"),
+            "http://host:8096/emby/emby2/Videos/1"
+        );
+        assert_eq!(
+            absolutize("http://host:8096/emby", "https://cdn.test/video.mkv"),
+            "https://cdn.test/video.mkv"
+        );
     }
 }
