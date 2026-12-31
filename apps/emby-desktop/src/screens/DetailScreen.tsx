@@ -672,43 +672,47 @@ function EpisodeSection({
                 .filter(Boolean)
                 .join(" ")}
             >
-              <button
-                type="button"
-                className={`episode-row${pending ? " is-pending" : ""}`}
-                disabled={playbackPending}
-                aria-current={focused ? "true" : undefined}
-                aria-label={`播放《${seriesName}》${label} ${episode.name}`}
-                onClick={() => onPlay(episode)}
-              >
-                <EpisodeStill episode={episode} progress={progress} />
-                <span className="episode-row__body">
-                  <span className="episode-row__title">{episode.name}</span>
-                  <span className="episode-row__meta">{meta.join(" · ")}</span>
-                  {episode.overview && <span className="episode-row__overview">{episode.overview}</span>}
-                </span>
-                <span className="episode-row__state">
-                  {pending ? (
-                    <span className="spinner spinner--small" aria-label="正在准备" />
-                  ) : progress > 0 && !played ? (
-                    `${Math.round(progress * 100)}%`
-                  ) : null}
-                </span>
-              </button>
-              <button
-                type="button"
-                className={`episode-watch${played ? " is-watched" : ""}`}
-                aria-label={`${played ? "标记为未看完" : "标记为已看完"}：${seriesName} ${label} ${episode.name}`}
-                aria-pressed={played}
-                title={played ? "已看完，点击标记为未看完" : "未看完，点击标记为已看完"}
-                disabled={watchPending}
-                onClick={() => void toggleEpisodeWatched(episode, played)}
-              >
-                {watchPending ? (
-                  <span className="spinner spinner--small" aria-hidden="true" />
-                ) : (
-                  <Icon name="check" size={14} />
-                )}
-              </button>
+              <div className="episode-row">
+                <button
+                  type="button"
+                  className={`episode-row__play${pending ? " is-pending" : ""}`}
+                  disabled={playbackPending}
+                  aria-current={focused ? "true" : undefined}
+                  aria-label={`播放《${seriesName}》${label} ${episode.name}`}
+                  onClick={() => onPlay(episode)}
+                >
+                  <EpisodeStill episode={episode} progress={progress} />
+                </button>
+                <button
+                  type="button"
+                  className={`episode-row__watch${played ? " is-watched" : ""}`}
+                  aria-label={`${played ? "标记为未看完" : "标记为已看完"}：${seriesName} ${label} ${episode.name}`}
+                  aria-pressed={played}
+                  title={played ? "已看完，点击标记为未看完" : "未看完，点击标记为已看完"}
+                  disabled={watchPending}
+                  onClick={() => void toggleEpisodeWatched(episode, played)}
+                >
+                  <span className="episode-row__body">
+                    <span className="episode-row__title">{episode.name}</span>
+                    <span className="episode-row__meta">{meta.join(" · ")}</span>
+                    {episode.overview && <span className="episode-row__overview">{episode.overview}</span>}
+                  </span>
+                  <span className="episode-row__state">
+                    {pending ? (
+                      <span className="spinner spinner--small" aria-label="正在准备" />
+                    ) : progress > 0 && !played ? (
+                      `${Math.round(progress * 100)}%`
+                    ) : null}
+                  </span>
+                  <span className="episode-row__check" aria-hidden="true">
+                    {watchPending ? (
+                      <span className="spinner spinner--small" aria-hidden="true" />
+                    ) : (
+                      <Icon name="check" size={14} />
+                    )}
+                  </span>
+                </button>
+              </div>
             </li>
           );
         })}

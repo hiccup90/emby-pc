@@ -135,7 +135,7 @@
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
-.episode-list__item--focused .episode-row:hover:not(:disabled) {
+.episode-list__item--focused .episode-row__watch:hover:not(:disabled) {
   background: rgba(229, 160, 13, 0.18);
 }
 
@@ -145,7 +145,7 @@
 
 @media (max-width: 600px) {
 
-  .episode-watch {
-    right: 8px;
+  .episode-row__watch {
+    padding-right: 8px;
   }
 }
