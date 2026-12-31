@@ -6,6 +6,9 @@ import type { SkipIntroMode } from "../player/contract";
 /** Player quality preset; matches the Rust `VideoQuality` enum. */
 export type VideoQuality = "default" | "low";
 
+/** Target integrated loudness in LUFS; `off` disables the loudness filter. */
+export type LoudnessNormalization = "off" | "-16" | "-18" | "-20";
+
 /** Card shape for one library; matches the Rust `LibraryViewMode` enum. */
 export type LibraryViewMode = "poster" | "thumbnail";
 
@@ -24,6 +27,8 @@ export interface AppSettings {
   autoPlay: boolean;
   /** Emby intro markers: off, show the button, or skip automatically. */
   skipIntro: SkipIntroMode;
+  /** Optional loudness normalization for quiet sources. */
+  loudnessNormalization: LoudnessNormalization;
   pageSize: number;
   /** Per Emby view id; absent means the library's own default. */
   libraryViewModes: Record<string, LibraryViewMode>;
@@ -53,6 +58,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   videoQuality: "low",
   autoPlay: true,
   skipIntro: "auto",
+  loudnessNormalization: "off",
   pageSize: 120,
   libraryViewModes: {},
   libraryQueries: {},

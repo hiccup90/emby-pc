@@ -385,6 +385,7 @@ const DEFAULT_MOCK_SETTINGS: AppSettings = {
   videoQuality: "low",
   autoPlay: true,
   skipIntro: "auto",
+  loudnessNormalization: "off",
   pageSize: 120,
   libraryViewModes: {},
   libraryQueries: {},
@@ -497,6 +498,12 @@ function normalizeMockSettings(value: Partial<AppSettings> | null | undefined): 
     autoPlay: value?.autoPlay !== false,
     skipIntro:
       value?.skipIntro === "off" || value?.skipIntro === "button" ? value.skipIntro : "auto",
+    loudnessNormalization:
+      value?.loudnessNormalization === "-16" ||
+      value?.loudnessNormalization === "-18" ||
+      value?.loudnessNormalization === "-20"
+        ? value.loudnessNormalization
+        : "off",
     pageSize,
     libraryViewModes,
     libraryQueries,

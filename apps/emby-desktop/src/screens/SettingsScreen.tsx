@@ -4,7 +4,12 @@ import type { EmbyView } from "../emby/contract";
 import { describeEmbyError, hasTauriRuntime } from "../emby/client";
 import { collectionTypeOf, defaultHomeViewIds } from "../emby/library";
 import { DEFAULT_APP_SETTINGS, getSettings, saveSettings } from "../settings/tauri";
-import type { AppSettings, SubtitleStyle, VideoQuality } from "../settings/tauri";
+import type {
+  AppSettings,
+  LoudnessNormalization,
+  SubtitleStyle,
+  VideoQuality,
+} from "../settings/tauri";
 import type { SkipIntroMode } from "../player/contract";
 import { useAsyncResource } from "../emby/useAsyncResource";
 import { ErrorNotice, Icon, PageHeader, useEscape } from "./shared";
@@ -42,6 +47,13 @@ const SKIP_INTRO_OPTIONS: Array<{ value: SkipIntroMode; label: string; title: st
   { value: "off", label: "关闭", title: "不显示按钮，也不自动跳过" },
   { value: "button", label: "按钮", title: "片头期间显示「跳过片头」按钮" },
   { value: "auto", label: "自动", title: "进入片头后自动跳到片头结束" },
+];
+
+const LOUDNESS_OPTIONS: Array<{ value: LoudnessNormalization; label: string; title: string }> = [
+  { value: "off", label: "关闭", title: "不做处理，保留原始动态" },
+  { value: "-16", label: "-16", title: "目标 -16 LUFS，最响，动态范围收得最多" },
+  { value: "-18", label: "-18", title: "目标 -18 LUFS，响度与动态较均衡" },
+  { value: "-20", label: "-20", title: "目标 -20 LUFS，较温和" },
 ];
 
 /** Track language presets; the empty value follows the video's default. */
@@ -623,6 +635,39 @@ export default function SettingsScreen({ views, onBack, onSettingsChange }: Sett
                         settings.videoQuality === option.value ? " settings-segmented__option--active" : ""
                       }`}
                       onClick={() => update({ videoQuality: option.value })}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </span>
+              </div>
+
+              <div className="settings-row">
+                <span className="settings-row__text" id="settings-loudness-label">
+                  <span className="settings-row__label">响度归一化</span>
+                  <span className="settings-row__hint">
+                    把偏小声的片源调到所选整体响度（LUFS）；关闭保持原始动态，切换会重建当前播放会话。
+                  </span>
+                </span>
+                <span
+                  className="settings-segmented"
+                  role="radiogroup"
+                  aria-labelledby="settings-loudness-label"
+                >
+                  {LOUDNESS_OPTIONS.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={settings.loudnessNormalization === option.value}
+                      title={option.title}
+                      disabled={busy}
+                      className={`settings-segmented__option${
+                        settings.loudnessNormalization === option.value
+                          ? " settings-segmented__option--active"
+                          : ""
+                      }`}
+                      onClick={() => update({ loudnessNormalization: option.value })}
                     >
                       {option.label}
                     </button>

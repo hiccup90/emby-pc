@@ -17,7 +17,9 @@ use emby_mpv::{
 use tauri::ipc::Channel;
 use tauri::{Manager, State};
 
-use crate::settings::{AppSettings, SettingsStore, SubtitleStyle, VideoQuality};
+use crate::settings::{
+    AppSettings, LoudnessNormalization, SettingsStore, SubtitleStyle, VideoQuality,
+};
 use crate::video_window::VideoHost;
 
 /// Why a player command failed. The UI branches on this, never on the message:
@@ -110,6 +112,8 @@ struct SessionKey {
     quality: VideoQuality,
     /// Subtitle appearance injected into the initial options.
     subtitle_style: SubtitleStyle,
+    /// Loudness normalization injected as the initial audio filter.
+    loudness_normalization: LoudnessNormalization,
 }
 
 /// mpv options for the user's subtitle style, in a stable order. Only fields
@@ -162,6 +166,24 @@ fn subtitle_style_options(style: &SubtitleStyle) -> Vec<MpvOption> {
         options.push(option("sub-pos", value));
     }
     options
+}
+
+/// mpv initial options for the selected loudness normalization. The filter is
+/// placed before the user's `mpv.conf`, which can therefore still replace
+/// `af`. It is part of the session key, so changing the setting recreates the
+/// session the same way a quality or subtitle-style change does.
+///
+/// EBU R128 integrated loudness (`I`) is the target; `TP=-1.5` and `LRA=11`
+/// match the filter's conservative defaults and keep peaks below clipping.
+/// Off produces no options, so the default session key stays unchanged.
+fn loudness_options(mode: LoudnessNormalization) -> Vec<MpvOption> {
+    match mode.target_lufs() {
+        Some(target) => vec![MpvOption {
+            name: "af".to_string(),
+            value: format!("lavfi=[loudnorm=I={target}:TP=-1.5:LRA=11]"),
+        }],
+        None => Vec::new(),
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -301,12 +323,15 @@ impl PlayerService {
                 && live.is_some_and(|live| {
                     live.quality != settings.video_quality
                         || live.subtitle_style != settings.subtitle_style
+                        || live.loudness_normalization != settings.loudness_normalization
                 })
         };
         if options_changed {
             self.rebuild_session_locked(&format!(
-                "player options changed (quality={:?}, subtitle style={:?})",
-                settings.video_quality, settings.subtitle_style
+                "player options changed (quality={:?}, subtitle style={:?}, loudness={:?})",
+                settings.video_quality,
+                settings.subtitle_style,
+                settings.loudness_normalization
             ));
         }
         Ok(settings)
@@ -397,8 +422,10 @@ impl PlayerService {
         let desired = *self.lock_desired();
         let settings = self.current_settings();
         eprintln!("[player] creating mpv session (quality={:?})", key.quality);
-        // Subtitle style first, then the user's mpv.conf: later options win.
-        let mut extra_options = subtitle_style_options(&settings.subtitle_style);
+        // Loudness filter and subtitle style first, then the user's mpv.conf:
+        // later options win.
+        let mut extra_options = loudness_options(key.loudness_normalization);
+        extra_options.extend(subtitle_style_options(&settings.subtitle_style));
         extra_options.extend(self.user_options());
         let config = SessionConfig {
             host_hwnd: host.hwnd(),
@@ -472,6 +499,7 @@ impl PlayerService {
         let key = SessionKey {
             quality: settings.video_quality,
             subtitle_style: settings.subtitle_style,
+            loudness_normalization: settings.loudness_normalization,
         };
         let open_generation;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1128,8 +1156,8 @@ pub fn player_set_cursor_hidden(app: tauri::AppHandle, hidden: bool) -> Result<(
 
 #[cfg(test)]
 mod tests {
-    use super::subtitle_style_options;
-    use crate::settings::SubtitleStyle;
+    use super::{loudness_options, subtitle_style_options};
+    use crate::settings::{LoudnessNormalization, SubtitleStyle};
 
     fn pairs(style: &SubtitleStyle) -> Vec<(String, String)> {
         subtitle_style_options(style)
@@ -1170,5 +1198,23 @@ mod tests {
         };
         let names: Vec<String> = pairs(&without_background).into_iter().map(|(name, _)| name).collect();
         assert!(!names.iter().any(|name| name == "sub-border-style"));
+    }
+
+    #[test]
+    fn loudness_normalization_is_off_by_default_and_maps_targets_to_a_loudnorm_filter() {
+        assert!(loudness_options(LoudnessNormalization::default()).is_empty());
+        for (mode, target) in [
+            (LoudnessNormalization::Minus16, "-16"),
+            (LoudnessNormalization::Minus18, "-18"),
+            (LoudnessNormalization::Minus20, "-20"),
+        ] {
+            let options = loudness_options(mode);
+            assert_eq!(options.len(), 1);
+            assert_eq!(options[0].name, "af");
+            assert_eq!(
+                options[0].value,
+                format!("lavfi=[loudnorm=I={target}:TP=-1.5:LRA=11]")
+            );
+        }
     }
 }

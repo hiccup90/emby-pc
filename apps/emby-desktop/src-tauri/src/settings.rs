@@ -51,6 +51,34 @@ impl VideoQuality {
     }
 }
 
+/// Optional EBU R128 loudness normalization for quiet sources. The numeric
+/// variants target that integrated loudness in LUFS; `Off` leaves the audio
+/// chain untouched. Serialized as the string the settings page stores.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoudnessNormalization {
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "-16")]
+    Minus16,
+    #[serde(rename = "-18")]
+    Minus18,
+    #[serde(rename = "-20")]
+    Minus20,
+}
+
+impl LoudnessNormalization {
+    /// Target integrated loudness in LUFS, or `None` while disabled.
+    pub fn target_lufs(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::Minus16 => Some("-16"),
+            Self::Minus18 => Some("-18"),
+            Self::Minus20 => Some("-20"),
+        }
+    }
+}
+
 /// Card shape chosen for one library view. Stored per Emby view id so each
 /// library keeps its own poster/thumbnail choice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +186,9 @@ pub struct AppSettings {
     /// Emby intro markers: off, show the button, or skip automatically.
     #[serde(default)]
     pub skip_intro: SkipIntroMode,
+    /// Optional loudness normalization; `Off` keeps the source dynamics.
+    #[serde(default)]
+    pub loudness_normalization: LoudnessNormalization,
     pub page_size: u32,
     /// Per-library card shape. Missing ids use the view's own default in the UI.
     #[serde(default)]
@@ -192,6 +223,7 @@ impl Default for AppSettings {
             video_quality: VideoQuality::default(),
             auto_play: true,
             skip_intro: SkipIntroMode::default(),
+            loudness_normalization: LoudnessNormalization::default(),
             page_size: DEFAULT_PAGE_SIZE,
             library_view_modes: BTreeMap::new(),
             library_queries: BTreeMap::new(),
@@ -351,6 +383,11 @@ fn settings_from_value(value: &Value) -> AppSettings {
     );
     settings.auto_play = field(object, "autoPlay", std::mem::take(&mut settings.auto_play));
     settings.skip_intro = field(object, "skipIntro", std::mem::take(&mut settings.skip_intro));
+    settings.loudness_normalization = field(
+        object,
+        "loudnessNormalization",
+        std::mem::take(&mut settings.loudness_normalization),
+    );
     settings.page_size = field(object, "pageSize", std::mem::take(&mut settings.page_size));
     settings.always_on_top = field(
         object,
@@ -534,6 +571,10 @@ mod tests {
         assert!(!settings.auto_play);
         assert_eq!(settings.page_size, 60);
         assert_eq!(settings.skip_intro, SkipIntroMode::default());
+        assert_eq!(
+            settings.loudness_normalization,
+            LoudnessNormalization::Off
+        );
         assert!(!settings.always_on_top);
         assert_eq!(settings.subtitle_style, SubtitleStyle::default());
         let query = settings.library_queries.get("lib1").expect("kept query");
@@ -584,6 +625,7 @@ mod tests {
         settings.always_on_top = true;
         settings.preferred_subtitle_language = "chi".to_string();
         settings.subtitle_style.font_size = Some(50.0);
+        settings.loudness_normalization = LoudnessNormalization::Minus18;
         store.save(&settings).expect("save settings");
         let written: Value =
             serde_json::from_slice(&fs::read(store.path()).expect("read settings")).expect("json");
